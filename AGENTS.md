@@ -75,7 +75,7 @@ npm run i18n:check                  # key coverage per language
 - New AI features must go through `AiToolHost` (schema + `Sensitive` flag) so the assistant stays auditable.
 - Tool output sent back to the model is truncated (`AiAgent.TruncateForModel`) and declared untrusted in the system
   prompt (rule 11) — keep both when touching the agent loop.
-- `--selfcheck` is the regression suite (473 checks as of 3.33.0): every new pure helper gets a `Check(...)` line, and
+- `--selfcheck` is the regression suite (486 checks as of 3.34.0): every new pure helper gets a `Check(...)` line, and
   CI runs it twice (build output + installed copy from the installer).
 
 ## "The app exits by itself" — read this first
@@ -104,6 +104,16 @@ in all three protocols — and drops them with an explicit note when the model h
 `AiClient` body builders emit `image_url` data URLs (OpenAI), `image` base64 blocks (Anthropic) and `inline_data` (Gemini) only
 when a message carries images; text-only turns keep the old plain-string shape. `AiMessage.Images` is `[JsonIgnore]`, so chats on
 disk never grow by megabytes of base64.
+
+## Seeing is not enough without touching
+`tap` closes the loop: the model reads a screenshot, names a pixel in **that image**, and `AiToolHost` converts it with
+`AiVision.TryNormalize(x, y, imgW, imgH)` (returns false outside the image, on NaN, or on a zero size — a guessed coordinate
+would land somewhere else on a real phone). `lastShot` remembers the image size per device, filled by `look`, so `tap` refuses
+to run before a screenshot exists: "call look first" instead of tapping a guess.
+`IAiHost.TapAsync/SwipeAsync` take **normalised 0..1** coordinates: over the live scrcpy session (`ControlMessages.ActionDown/
+Move/Up`, `Send` is thread-safe and uses an unbounded queue) or, with no stream open, via `adb shell input tap|swipe` using the
+device's real resolution from `wm size` (cached per address). Swipes are 10 interpolated moves over `ms`. Hold ≥ 500 ms becomes
+`input swipe x y x y ms` on the ADB path and a delayed Up on the scrcpy path.
 
 ## Retries, DPI and long paths
 `Ai/AiRetry` decides what is worth sending again (`Transient`: 408/425/429/500/502/503/504/529 — not 401/403/404, which only

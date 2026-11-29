@@ -49,6 +49,7 @@ public static class SelfCheck
             BatchChecks();
             DiagChecks();
             SafeModeChecks();
+            AiTapChecks();
             AiVisionChecks();
             AiRetryChecks();
             AiRouterChecks();
@@ -335,6 +336,18 @@ public static class SelfCheck
         public string SetQuality(string id, int maxSize, int fps, int kbps) => $"#{id} {maxSize}p/{fps}fps/{kbps}kbps";
         public Task<string> RunBatchAsync(string op, List<string> ids, Dictionary<string, object?> args, CancellationToken ct) => Task.FromResult("1 ok");
         public string? AdbAddress(string id) => id == "d1" ? "emulator-5554" : null;
+        /// <summary>Ghi lại lần chạm để kiểm tra toạ độ đã đổi đúng chưa.</summary>
+        public string LastTouch { get; private set; } = "";
+        public Task<string> TapAsync(string id, double nx, double ny, int holdMs, CancellationToken ct)
+        {
+            LastTouch = $"tap {id} {nx:0.0000},{ny:0.0000} hold {holdMs}";
+            return Task.FromResult("tapped over the fake stream");
+        }
+        public Task<string> SwipeAsync(string id, double x1, double y1, double x2, double y2, int ms, CancellationToken ct)
+        {
+            LastTouch = $"swipe {id} {x1:0.0000},{y1:0.0000}->{x2:0.0000},{y2:0.0000} {ms}ms";
+            return Task.FromResult("swiped over the fake stream");
+        }
         public void OpenViewer(string id) { }
         public void OpenSupport() { }
         public void OpenAiSettings() { }
@@ -802,6 +815,84 @@ public static class SelfCheck
         using var ms = new System.IO.MemoryStream();
         enc.Save(ms);
         return ms.ToArray();
+    }
+
+    // ---------------- nhìn rồi chạm ----------------
+    static void AiTapChecks()
+    {
+        // đổi pixel-trong-ảnh → tỉ lệ màn hình
+        Check(AiVision.TryNormalize(512, 1138, 1024, 2276, out var nx, out var ny) && Math.Abs(nx - 0.5) < 1e-9
+              && Math.Abs(ny - 0.5) < 1e-9, "the middle of the screenshot is the middle of the screen", $"{nx:0.000}/{ny:0.000}");
+        Check(AiVision.TryNormalize(0, 0, 1024, 2276, out var z0, out var z1) && z0 == 0 && z1 == 0, "the top-left corner maps to 0,0");
+        Check(AiVision.TryNormalize(1024, 2276, 1024, 2276, out var o0, out var o1) && o0 == 1 && o1 == 1, "the bottom-right corner maps to 1,1");
+        Check(!AiVision.TryNormalize(1025, 100, 1024, 2276, out _, out _), "a point right of the image is refused");
+        Check(!AiVision.TryNormalize(10, 10, 0, 0, out _, out _), "unknown image size is refused");
+        Check(!AiVision.TryNormalize(double.NaN, 10, 1024, 2276, out _, out _), "NaN is refused");
+
+        // công cụ: chưa chụp thì không đoán toạ độ
+        var host = new TapHost();
+        var tools = new AiToolHost(host);
+        var early = tools.ExecuteAsync("tap", """{"device":"1","x":100,"y":200}""", CancellationToken.None).GetAwaiter().GetResult();
+        Check(!early.Ok && early.Content.Contains("Call look"), "tapping before seeing is refused, not guessed");
+        Check(host.LastTouch == "", "nothing was injected on the phone");
+
+        // sau khi có ảnh: 512,1138 của ảnh 1024×2276 → giữa màn hình
+        tools.RememberShot("t1", 1024, 2276);
+        var mid = tools.ExecuteAsync("tap", """{"device":"1","x":512,"y":1138}""", CancellationToken.None).GetAwaiter().GetResult();
+        Check(mid.Ok && host.LastTouch.StartsWith("tap t1 0.5000,0.5000"), "the tap lands exactly in the middle", host.LastTouch);
+        Check(mid.Content.Contains("50.0 % down the screen"), "the reply states where it tapped", mid.Summary);
+
+        // ngoài ảnh → từ chối, không chạm
+        host.ClearTouch();
+        var outside = tools.ExecuteAsync("tap", """{"device":"1","x":2000,"y":10}""", CancellationToken.None).GetAwaiter().GetResult();
+        Check(!outside.Ok && host.LastTouch == "", "a tap outside the screenshot never reaches the phone");
+
+        // vuốt
+        var swipe = tools.ExecuteAsync("tap", """{"device":"1","x":512,"y":2000,"toX":512,"toY":400,"ms":250}""",
+            CancellationToken.None).GetAwaiter().GetResult();
+        Check(swipe.Ok && host.LastTouch.StartsWith("swipe t1") && host.LastTouch.EndsWith("250ms"),
+            "a swipe uses both points and the duration", host.LastTouch);
+
+        // máy không tồn tại
+        var ghost = tools.ExecuteAsync("tap", """{"device":"nope","x":10,"y":10}""", CancellationToken.None).GetAwaiter().GetResult();
+        Check(!ghost.Ok, "an unknown phone is refused");
+    }
+
+    /// <summary>Host giả cho phần chạm: ghi lại toạ độ đã nhận, không đụng tới máy thật.</summary>
+    sealed class TapHost : IAiHost
+    {
+        public string LastTouch { get; private set; } = "";
+        public void ClearTouch() => LastTouch = "";
+        public string AppVersion => "selfcheck";
+        public IReadOnlyList<AiDeviceInfo> Devices() =>
+            [new("t1", 1, "Phone One", "Pixel 7", "14", "online", "usb", 88, true, false, "192.168.1.20", [], false, true, null)];
+        public IReadOnlyList<string> SelectedIds() => [];
+        public void SetSelection(IEnumerable<string> ids) { }
+        public string DeviceDetails(string id) => "#1 Phone One";
+        public string Diagnostics() => "ok";
+        public string ReadLogs(int lines) => "";
+        public string SettingsSnapshot() => "";
+        public string ApplySetting(string key, string value) => "OK";
+        public string SetQuality(string id, int maxSize, int fps, int kbps) => "OK";
+        public Task<string> RunBatchAsync(string op, List<string> ids, Dictionary<string, object?> args, CancellationToken ct) => Task.FromResult("ok");
+        public string? AdbAddress(string id) => null;
+        public Task<string> TapAsync(string id, double nx, double ny, int holdMs, CancellationToken ct)
+        {
+            LastTouch = $"tap {id} {nx:0.0000},{ny:0.0000} hold {holdMs}";
+            return Task.FromResult("fake stream");
+        }
+        public Task<string> SwipeAsync(string id, double x1, double y1, double x2, double y2, int ms, CancellationToken ct)
+        {
+            LastTouch = $"swipe {id} {x1:0.0000},{y1:0.0000}->{x2:0.0000},{y2:0.0000} {ms}ms";
+            return Task.FromResult("fake stream");
+        }
+        public void OpenViewer(string id) { }
+        public void OpenSupport() { }
+        public void OpenAiSettings() { }
+        public void OpenSettings() { }
+        public void OpenChatWindow() { }
+        public void Refresh() { }
+        public void Toast(string message, string kind = "") { }
     }
 
     // ---------------- thử lại khi nhà cung cấp AI báo lỗi tạm thời ----------------
