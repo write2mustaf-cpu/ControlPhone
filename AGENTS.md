@@ -306,3 +306,14 @@ stream ended early: that is the user's money.
 - Assets: Setup 60,586,098 B sha256 `5dcceca7…`, zip 84,363,850 B sha256 `58da45d9…` (435 entries, integrity ok). Scoop bumped.
 - Open: crash loss ~1 s not 0; two files on rotation; video-only; no physical-phone run; winget blocked on token scope.
 
+## winget submission state (2026-11-29)
+- Fork `write2mustaf-cpu/winget-pkgs` exists (parent microsoft/winget-pkgs). Branch `controlphone-3.42.0` holds
+  `manifests/w/Write2Mustaf/ControlPhone/3.42.0/` (3 files, compare = ahead_by 3, no conflicts).
+- The fine-grained PAT can push to the fork but **cannot open the PR** on microsoft/winget-pkgs
+  (`403 Resource not accessible by personal access token`): it needs "Pull requests: write" for that repo, which a
+  fine-grained token can only get if the org allows it. Use the compare URL instead:
+  https://github.com/microsoft/winget-pkgs/compare/master...write2mustaf-cpu:controlphone-3.42.0?expand=1
+- The CLA (cla.opensource.microsoft.com/microsoft/winget-pkgs) must be signed by the account owner; an agent cannot accept it.
+- `winget validate` / `winget install --manifest` cannot run in this Linux environment, so those PR checkboxes stay unchecked.
+- Never commit the token; it was supplied in chat and should be rotated after use.
+
