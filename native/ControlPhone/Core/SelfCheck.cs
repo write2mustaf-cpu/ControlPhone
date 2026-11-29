@@ -1072,7 +1072,7 @@ public static class SelfCheck
             return Task.FromResult("fake stream");
         }
         public Task<(int W, int H)> ScreenSizeAsync(string id, CancellationToken ct) => Task.FromResult((1080, 2400));
-        public Task<string?> UiDumpAsync(string id, CancellationToken ct) => Task.FromResult<string?>(null);
+        public Task<string?> UiDumpAsync(string id, CancellationToken ct) => Task.FromResult(Xml);
         public void OpenViewer(string id) { }
         public void OpenSupport() { }
         public void OpenAiSettings() { }
