@@ -3,6 +3,53 @@
 All notable changes to ControlPhone. This file lists only work that is actually implemented and testable in this
 repository — no planned features are listed as done.
 
+## 3.35.0 — an install you can trust, and prove
+
+The requirement was blunt: installation must never fail on Windows. It cannot be promised by any installer — but every failure
+that used to be **silent** can be made **loud and fixable**. That is what this release does.
+
+### The installer now checks itself
+
+| Before | Now |
+|---|---|
+| setup ends, shortcut sits there, program never starts | `[Code]` after install: does `ControlPhone.exe` exist? does its version read? |
+| cause unknown | the message names **antivirus quarantine**, the folder to exclude, and the setup log path |
+| 32-bit Windows: cryptic error | a plain sentence: 64-bit Windows 10 (1809+) or 11 is required |
+| upgrade re-prompts for folder/tasks | `UsePreviousAppDir/Tasks/Language/Group/SetupType` |
+| no log unless asked | `SetupLogging=yes` — always |
+| uninstall could erase data | `data\` is never touched; only `logs\` and `*.tmp` are removed |
+
+### Two commands for the user (and for support)
+
+```
+ControlPhone.exe --verify    # required files, functional files, write access, free space
+                            # exit 0 = usable · 2 = reinstall · report in logs\install-check.txt
+ControlPhone.exe --repair    # recreate data\, logs\, screenshots\ — never touches user files
+```
+
+`--verify` is strict where it matters and forgiving where it should be: a missing `scrcpy/adb.exe` disables phone control but
+still lets the app start (warning), while a missing `ControlPhone.dll` is "not usable — reinstall". An **empty** file counts as
+damaged, because that is what a killed download and an over-eager antivirus actually leave behind.
+
+### CI proves the lifecycle, not just the happy path
+
+`windows-latest` now runs the installer seven times over:
+
+1. clean silent install;
+2. the installed copy runs `--verify` on itself;
+3. the installed copy runs the full `--selfcheck`;
+4. a user data marker is written to `data\user-marker.txt`;
+5. **install over it** — version must match, marker must survive;
+6. uninstall — exe gone, **marker still there**;
+7. reinstall — clean, data still there, `--verify` passes.
+
+If any of those breaks, the release does not build.
+
+### Verification
+- Self-check 486 → **494**: empty folder fails every required file and says NOT USABLE · complete folder passes and says PASS ·
+  an empty file is reported as damaged · `--repair` creates what is missing and a second run has nothing to do.
+- The installer compiles in CI (Inno `[Code]` is compiled, so a typo fails the build, not a user's first install).
+
 ## 3.34.0 — see, tap, verify
 
 3.33.0 gave the assistant eyes. Eyes without hands only move the problem: the model could describe the screen, and the user still

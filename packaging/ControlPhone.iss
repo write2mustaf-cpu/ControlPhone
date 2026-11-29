@@ -39,7 +39,20 @@ UninstallDisplayName={#AppName}
 LicenseFile=..\LICENSE
 MinVersion=10.0.17763
 CloseApplications=yes
+CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
+RestartIfNeededByRun=no
+; luôn ghi log cài đặt: khi người dùng báo "cài lỗi", log là thứ duy nhất cho biết chuyện gì đã xảy ra
+SetupLogging=yes
+; nâng cấp: dùng lại đúng thư mục, tác vụ và ngôn ngữ của lần cài trước
+UsePreviousAppDir=yes
+UsePreviousTasks=yes
+UsePreviousLanguage=yes
+UsePreviousSetupType=yes
+UsePreviousGroup=yes
+AllowUNCPath=no
+DirExistsWarning=no
+DisableFinishedPage=no
 AllowNoIcons=yes
 VersionInfoVersion={#AppVersion}.0
 VersionInfoProductName={#AppName}
@@ -68,3 +81,57 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#StringChange(AppN
 [UninstallDelete]
 ; data\ holds the user's settings, device names, groups, AI provider entries and chats: never deleted here
 Type: filesandordirs; Name: "{app}\logs"
+Type: files; Name: "{app}\*.tmp"
+
+[Code]
+// ---------------------------------------------------------------------------------------------------
+// Kiểm tra sau khi cài: nếu trình diệt virus cách ly ControlPhone.exe, người dùng phải thấy lý do ngay
+// tại đây, kèm đường dẫn log — không phải một lối tắt bấm vào rồi "không có gì xảy ra".
+// ---------------------------------------------------------------------------------------------------
+
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  if not IsWin64 then
+  begin
+    MsgBox('ControlPhone needs 64-bit Windows 10 (1809 or newer) or Windows 11.' + #13#10#13#10 +
+           'This PC is running 32-bit Windows, so the program cannot run here.',
+           mbError, MB_OK);
+    Result := False;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ExePath: String;
+  Version: String;
+begin
+  if CurStep <> ssPostInstall then Exit;
+  ExePath := ExpandConstant('{app}\{#AppExe}');
+  if not FileExists(ExePath) then
+  begin
+    MsgBox('ControlPhone.exe was not installed.' + #13#10#13#10 +
+           'The most common cause is antivirus software quarantining the program during setup.' + #13#10 +
+           'Add the folder below to your antivirus exclusions and run the installer again:' + #13#10 +
+           ExpandConstant('{app}') + #13#10#13#10 +
+           'Setup log: ' + ExpandConstant('{log}'),
+           mbError, MB_OK);
+    Exit;
+  end;
+  if not GetVersionNumbersString(ExePath, Version) or (Version = '') then
+  begin
+    MsgBox('ControlPhone.exe was installed but cannot be read. The download may be damaged; install again from the release page.',
+           mbError, MB_OK);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  AutoRun: String;
+begin
+  if CurUninstallStep <> usPostUninstall then Exit;
+  // ứng dụng không tự tạo khoá khởi động cùng Windows, nhưng nếu người dùng từng bật thì dọn ở đây
+  AutoRun := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  if RegValueExists(HKCU, AutoRun, 'ControlPhone') then
+    RegDeleteValue(HKCU, AutoRun, 'ControlPhone');
+end;

@@ -30,6 +30,27 @@ ControlPhone-Setup-v3.0.1-win64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART    
 
 The installer and the portable ZIP contain exactly the same application files; pick one.
 
+## If something goes wrong (it should not — but here is the exact fix)
+
+The installer checks itself. If it ever fails, it tells you why instead of leaving a broken shortcut.
+
+| Symptom | What it means | What to do |
+|---|---|---|
+| Setup says *"ControlPhone.exe was not installed"* | antivirus quarantined the program during setup | add the install folder to your antivirus exclusions, run setup again |
+| Shortcut opens, nothing happens | a damaged download | download the release again, compare the size with the release page |
+| *"This PC is running 32-bit Windows"* | 64-bit Windows is required | use a 64-bit Windows 10 (1809+) or Windows 11 PC |
+| App opens but phones never appear | ADB driver or cable | see `docs/CONNECT-PHONES.md`; run `ControlPhone.exe --verify` |
+
+Two commands are built in for support:
+
+```bat
+ControlPhone.exe --verify     :: is this copy complete and writable? (exit 0 = usable, 2 = reinstall)
+ControlPhone.exe --repair     :: recreate missing data\, logs\ and screenshots folders; never touches your data
+```
+
+`--verify` writes its full report to `logs\install-check.txt`, which is what to attach to a support message.
+The installer always writes a setup log: `%TEMP%\Setup Log <date>.txt`, or the path given with `/LOG=`.
+
 ## Install (portable ZIP)
 
 1. Download `ControlPhone-v3.0.1-win64.zip` from the [Releases](../../releases) page.

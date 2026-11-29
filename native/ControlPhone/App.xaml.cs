@@ -91,6 +91,33 @@ public partial class App : Application
             Shutdown(code);
             return;
         }
+        // kiểm tra bản cài (chạy trong CI sau khi cài thật, và bất cứ lúc nào người dùng nghi ngờ)
+        if (e.Args.Contains("--verify"))
+        {
+            var items = Core.InstallCheck.Verify(AppContext.BaseDirectory);
+            var text = Core.InstallCheck.Report(items, AppContext.BaseDirectory);
+            Console.WriteLine(text);
+            try
+            {
+                var dir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Core.Store.DataDir) ?? AppContext.BaseDirectory, "logs");
+                System.IO.Directory.CreateDirectory(dir);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "install-check.txt"), text);
+            }
+            catch { }
+            Shutdown(Core.InstallCheck.ExitCode(items));
+            return;
+        }
+        // tạo lại thư mục dữ liệu/nhật ký/ảnh nếu thiếu — không đụng tới dữ liệu người dùng
+        if (e.Args.Contains("--repair"))
+        {
+            Console.WriteLine("ControlPhone repair");
+            foreach (var line in Core.InstallCheck.Repair()) Console.WriteLine("  " + line);
+            var items = Core.InstallCheck.Verify(AppContext.BaseDirectory);
+            Console.WriteLine();
+            Console.WriteLine(Core.InstallCheck.Report(items, AppContext.BaseDirectory));
+            Shutdown(Core.InstallCheck.ExitCode(items));
+            return;
+        }
         // chỉ chạy 1 bản: mở lần 2 → đưa cửa sổ đang chạy lên trước
         StartupTrace.Mark("begin", $"v{typeof(App).Assembly.GetName().Version?.ToString(3)} · Windows {Environment.OSVersion.Version} · " +
             $"data {Store.DataDir} · args '{string.Join(' ', e.Args)}'");
