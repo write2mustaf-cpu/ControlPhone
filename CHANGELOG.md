@@ -37,7 +37,7 @@ If the chosen model is text-only (deepseek-chat, gpt-3.5), the images are droppe
 of the provider rejecting the whole request: `AiVision.Supports(kind, model)` decides from the model name.
 
 ### Verification
-- Self-check 455 → **474**: `Fit` scaling (1080×2400 → 1024×2276, no upscale, zero refused), the capability table, a real
+- Self-check 455 → **473**: `Fit` scaling (1080×2400 → 1024×2276, no upscale, zero refused), the capability table, a real
   PNG → JPEG encode through WPF, and the body shape for all three protocols plus the unchanged text-only shape.
 - System prompt rule 12 tells the assistant it can see, and to ask for 1–3 phones.
 
