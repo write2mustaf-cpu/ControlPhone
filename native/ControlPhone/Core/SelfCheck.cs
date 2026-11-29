@@ -891,11 +891,15 @@ public static class SelfCheck
             if (size <= 0) break;
             at += size;
         }
-        Check(top.Count == 2 && top[0] == "ftyp" && top[1] == "mdat", "the file starts with ftyp then mdat", string.Join(",", top));
+        Check(top.Count >= 4 && top[0] == "ftyp" && top[1] == "moov" && top[2] == "moof" && top[3] == "mdat",
+              "the file starts with ftyp, one moov, then fragments", string.Join(",", top));
         Check(Contains(bytes, "moov") && Contains(bytes, "mvhd") && Contains(bytes, "trak") && Contains(bytes, "tkhd") &&
               Contains(bytes, "mdia") && Contains(bytes, "minf"), "the moov and its boxes are present");
         Check(Contains(bytes, "stsd") && Contains(bytes, "avcC") && Contains(bytes, "stts") && Contains(bytes, "stsz") &&
               Contains(bytes, "stco") && Contains(bytes, "avc1"), "the sample table and the avcC description are present");
+        Check(Contains(bytes, "mvex") && Contains(bytes, "trex"), "mvex/trex declare the fragment defaults");
+        Check(Contains(bytes, "mfhd") && Contains(bytes, "tfhd") && Contains(bytes, "tfdt") && Contains(bytes, "trun"),
+              "each fragment carries its own header, decode time and run table");
         Check(Contains(bytes, "avcC") && Find(bytes, "avcC") + 4 + 4 < bytes.Length, "avcC is written inside avc1");
         var avcCAt = Find(bytes, "avcC") + 4;
         Check(bytes[avcCAt] == 1 && bytes[avcCAt + 1] == 0x42 && bytes[avcCAt + 4] == 0xFF && bytes[avcCAt + 5] == 0xE1,
@@ -906,7 +910,13 @@ public static class SelfCheck
         var wb = new Video.Mp4Writer(withB, 720, 1280, spsBuf, ppsBuf);
         foreach (var pts in new uint[] { 0, 3000, 9000, 6000 }) wb.AddSample(sample, pts, pts == 0);
         wb.Close();
-        Check(Contains(withB.ToArray(), "ctts"), "frames out of display order get a ctts box");
+        // trong MP4 phân mảnh, thứ tự trình chiếu nằm ở composition offset của trun (version 1), không phải hộp ctts
+        var bBytes = withB.ToArray();
+        var trunAt = Find(bBytes, "trun");
+        // Find() trả về vị trí chuỗi loại hộp, nên byte version nằm ở +4 và ba byte flags ở +5..+7
+        Check(trunAt > 0 && bBytes[trunAt + 4] == 1 && (bBytes[trunAt + 6] & 0x08) == 0x08 && !Contains(bBytes, "ctts"),
+              "frames out of display order get signed composition offsets in trun v1",
+              trunAt > 0 ? $"v{bBytes[trunAt + 4]} flags 0x{bBytes[trunAt + 5]:X2}{bBytes[trunAt + 6]:X2}{bBytes[trunAt + 7]:X2}" : "no trun");
 
         var one = new MemoryStream();
         var w1 = new Video.Mp4Writer(one, 100, 200, spsBuf, ppsBuf);
