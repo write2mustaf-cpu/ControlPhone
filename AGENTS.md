@@ -277,3 +277,10 @@ stream ended early: that is the user's money.
   commits must be pushed by the user or a token with `repo` + `workflow` scope.
 - `.github/workflows/windows-release.yml` needs the `workflow` scope to be pushed.
 - The repo is a shallow clone; `git fetch --unshallow` before history-dependent operations.
+
+## 3.40.0 shipped (v3.40.0, PR #44, merge 28cebdb, CI 609 passed, release run 46227405274)
+- Screen recording: `Video/Avcc.cs`, `Video/Mp4Writer.cs`, `Video/ScreenRecorder.cs`; HQ ref taken while recording, thumb fallback;
+  feeds from both packet hooks; stops via `ReleaseMedia`; menu toggle + ar/en strings; guide section `6د` in `docs/ar/GUIDE-ar.md`.
+- Verified with ffmpeg/ffprobe on Linux against the real code (90/60/45/90-jitter/0 cases). B-frames need `ctts`; do not clamp PTS.
+- Assets: Setup 60,582,910 B sha256 `623e16ec…`, zip 84,358,689 B sha256 `f7d79d39…` (435 entries, integrity ok). Scoop bumped (commit 4f2a06c0).
+- Not done: recording is video-only; no physical-phone run; winget-pkgs still blocked on token scope.
