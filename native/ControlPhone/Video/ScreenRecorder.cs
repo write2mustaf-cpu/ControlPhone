@@ -9,21 +9,18 @@ namespace ControlPhone.Video;
 ///
 /// Hai tình huống thực tế được xử lý riêng:
 /// <list type="bullet">
-/// <item>ứng dụng bị đóng đột ngột: moov được ghi lại định kỳ nên phần đã ghi tới điểm lưu cuối vẫn phát được;</item>
+/// <item>ứng dụng bị đóng đột ngột: tệp là MP4 phân mảnh nên mọi mảnh đã ghi đều đọc được — mất tối đa ~1 giây;</item>
 /// <item>xoay màn hình giữa lúc ghi: độ phân giải đổi thì bộ mã hoá khởi động lại, nên bản ghi tách sang tệp kế tiếp
 /// thay vì nhét khung hình kích thước mới vào một track khai báo kích thước cũ.</item>
 /// </list>
 /// </summary>
 public sealed class ScreenRecorder : IDisposable
 {
-    /// <summary>Số khung giữa hai điểm lưu (150 khung ≈ 5 giây ở 30 fps).</summary>
-    public const int CheckpointFrames = 150;
-
     readonly string basePath;
     readonly List<string> segments = [];
     Segment? seg;
     byte[] sps = [], pps = [];
-    int width, height, sinceCheckpoint, framesInSegment;
+    int width, height, framesInSegment;
     long frames, skippedNonKey;
     bool disposed;
 
@@ -87,7 +84,6 @@ public sealed class ScreenRecorder : IDisposable
         if (w == width && h == height && s.AsSpan().SequenceEqual(sps)) return false;
         Finalize(seg);
         sps = s; pps = p; width = w; height = h;
-        sinceCheckpoint = 0;
         framesInSegment = 0;
         return OpenSegment(segments.Count);
     }
@@ -114,20 +110,14 @@ public sealed class ScreenRecorder : IDisposable
         seg.Writer.AddSample(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(scratch), ticks, isKey);
         frames++;
         framesInSegment++;
-        if (++sinceCheckpoint >= CheckpointFrames)
-        {
-            seg.Writer.Checkpoint();
-            sinceCheckpoint = 0;
-        }
         return true;
     }
 
-    /// <summary>Ghi moov ngay (điểm lưu) — gọi khi người dùng dừng hoặc theo nhịp của khung.</summary>
+    /// <summary>Ghi mảnh đang mở để tệp đọc được ngay (gọi khi người dùng dừng).</summary>
     public void Checkpoint()
     {
         if (disposed || seg == null) return;
         seg.Writer.Checkpoint();
-        sinceCheckpoint = 0;
     }
 
     /// <summary>Đóng tệp: ghi moov, đổi tên từ .part sang tên cuối. Không ném lỗi.</summary>

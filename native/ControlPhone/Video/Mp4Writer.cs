@@ -1,25 +1,38 @@
-using System.Buffers.Binary;
 using System.IO;
 using System.Text;
 
 namespace ControlPhone.Video;
 
 /// <summary>
-/// Ghi MP4 một luồng H.264 (không âm thanh) bằng mã quản lý thuần: không cần avformat, không thêm DLL nào, chạy giống
-/// nhau trên Windows 10/11. Dữ liệu ghi thẳng vào mdat khi đang quay nên quay dài không ăn thêm bộ nhớ; moov được dựng
-/// một lần lúc dừng (tệp chỉ mở được sau khi dừng — đúng hành vi thường thấy của "đang quay").
+/// Ghi MP4 phân mảnh (fragmented MP4) cho một luồng H.264، bằng mã quản lý thuần: không avformat, không DLL mới.
+///
+/// Mỗi ~1 giây (30 khung) là một cặp <c>moof</c>+<c>mdat</c> tự mang theo chỉ mục của nó. Ba hệ quả thực tế:
+/// <list type="bullet">
+/// <item>tệp phát được **trong lúc vẫn đang ghi** — trình phát đọc tới mảnh cuối đã ghi xong;</item>
+/// <item>ứng dụng chết đột ngột chỉ mất tối đa một mảnh (~1 giây), không phải cả tệp;</item>
+/// <item>bộ nhớ không tăng theo độ dài bản ghi: chỉ 30 khung đang chờ được giữ, không có bảng mẫu khổng lồ.</item>
+/// </list>
 /// </summary>
 public sealed class Mp4Writer
 {
     /// <summary>Nhịp thời gian của track: 90000, chia hết cho 24/25/30/50/60 fps.</summary>
     public const uint Timescale = 90_000;
 
+    /// <summary>Số khung trong một mảnh (~1 giây ở 30 fps).</summary>
+    public const int FragmentSamples = 30;
+
+    const uint FlagSync = 0x0200_0000;      // depends_on = 2 (I-frame)
+    const uint FlagNonSync = 0x0101_0000;   // depends_on = 1, is_non_sync_sample = 1
+
     readonly Stream stream;
     readonly byte[] sps, pps;
     readonly int width, height;
-    readonly List<(uint Pts, int Size, bool Key, long Offset)> samples = [];
-    long mdatStart;      // bắt đầu hộp mdat đang mở (0 = chưa mở)
-    long lastMoovAt = -1;   // vị trí moov gần nhất (để vô hiệu hoá nó ở lần ghi sau)
+    readonly List<(byte[] Data, uint Pts, bool Key)> pending = [];
+    long dtsTicks;
+    long deltaTicks;
+    uint lastPts;
+    bool hasPts;
+    uint sequence;
     bool closed;
 
     public Mp4Writer(Stream stream, int width, int height, byte[] sps, byte[] pps)
@@ -30,117 +43,159 @@ public sealed class Mp4Writer
         this.sps = sps;
         this.pps = pps;
         WriteFtyp();
-        OpenMdat();
+        WriteMoov();
     }
 
-    void OpenMdat()
-    {
-        mdatStart = stream.Position;
-        WriteU32(stream, 1);            // size = 1 → dùng largesize 64-bit, không giới hạn 4 GB
-        WriteAscii(stream, "mdat");
-        WriteU64(stream, 0);            // vá lại khi đóng hộp
-    }
-
-    /// <summary>Số khung đã ghi.</summary>
-    public int SampleCount => samples.Count;
+    /// <summary>Số khung đã ghi (kể cả khung còn trong mảnh đang mở).</summary>
+    public int SampleCount { get; private set; }
 
     /// <summary>Thời lượng đã ghi, giây.</summary>
-    public double Seconds => DurationTicks() / (double)Timescale;
+    public double Seconds => SampleCount == 0 ? 0 : SampleCount * Delta() / (double)Timescale;
+
+    /// <summary>Số mảnh đã ghi xong.</summary>
+    public uint Fragments => sequence;
 
     /// <summary>
-    /// Ghi một khung dạng AVCC tại mốc trình chiếu <paramref name="pts"/> (thang 90000). Mốc được giữ nguyên, kể cả khi
-    /// nó không tăng: khung B hợp lệ có PTS nhảy lui trong thứ tự giải mã, và chính khoảng lệch đó thành hộp ctts.
+    /// Thêm một khung AVCC tại mốc trình chiếu <paramref name="pts"/>. Mốc được giữ nguyên kể cả khi nhảy lui: khung B
+    /// hợp lệ có PTS lùi trong thứ tự giải mã, và chính khoảng lệch đó đi vào trường composition offset của <c>trun</c>.
     /// </summary>
     public void AddSample(ReadOnlySpan<byte> avcc, uint pts, bool key)
     {
         if (closed || avcc.Length == 0) return;
-        if (mdatStart == 0) OpenMdat();      // sau mỗi điểm lưu, khung mới mở hộp mdat mới
-        var offset = stream.Position;
-        stream.Write(avcc);
-        samples.Add((pts, avcc.Length, key, offset));
-    }
-
-    /// <summary>
-    /// Ghi moov ngay bây giờ để tệp đọc được **trong khi vẫn đang ghi** — nếu ứng dụng bị đóng đột ngột, phần đã ghi tới
-    /// điểm lưu cuối vẫn phát được thay vì mất trắng. Gọi định kỳ vài giây một lần; chi phí là kích thước moov.
-    /// </summary>
-    public void Checkpoint()
-    {
-        if (closed || samples.Count == 0) return;
-        CloseMdat();
-        WriteMoovAtEnd();
-        mdatStart = 0;                       // moov chen vào giữa → khung kế tiếp mở mdat mới
-    }
-
-    /// <summary>
-    /// Ghi moov mới ở cuối tệp rồi mới vô hiệu hoá moov trước (đổi loại hộp thành "free", trình phát bỏ qua).
-    /// Thứ tự này là cố ý: nếu ứng dụng chết đúng lúc đang ghi moov, tệp vẫn còn moov cũ nguyên vẹn nên vẫn phát được —
-    /// chỉ chậm hơn một nhịp. Không thể ghi đè tại chỗ vì sau moov còn dữ liệu khung cần giữ.
-    /// </summary>
-    void WriteMoovAtEnd()
-    {
-        var at = stream.Position;
-        WriteMoov();
-        var end = stream.Position;
-        if (lastMoovAt >= 0)
+        if (hasPts)
         {
-            stream.Position = lastMoovAt + 4;      // 'moov' → 'free', kích thước giữ nguyên
-            WriteAscii(stream, "free");
+            var candidate = (long)pts - lastPts;
+            // PTS nhảy lui là khung B, không phải nhịp khung → chỉ cập nhật khi hiệu số dương và hợp lý (≤ 6 fps)
+            if (candidate > 0 && candidate <= Timescale / 6)
+                deltaTicks = deltaTicks == 0 ? candidate : (deltaTicks * 3 + candidate) / 4;
         }
-        lastMoovAt = at;
-        stream.Position = end;
-        stream.Flush();
+        lastPts = pts;
+        hasPts = true;
+        pending.Add((avcc.ToArray(), pts, key));
+        SampleCount++;
+        if (pending.Count >= FragmentSamples) FlushFragment();
     }
 
-    void CloseMdat()
-    {
-        if (mdatStart == 0) return;
-        var end = stream.Position;
-        stream.Position = mdatStart + 8;
-        WriteU64(stream, (ulong)(end - mdatStart));
-        stream.Position = end;
-        mdatStart = 0;
-    }
+    /// <summary>Ghi ngay mảnh đang mở để trình phát đọc được tới thời điểm này. Gọi khi người dùng dừng.</summary>
+    public void Checkpoint() => FlushFragment();
 
-    /// <summary>Vá kích thước mdat rồi ghi moov. Gọi đúng một lần; gọi lại không làm gì.</summary>
+    /// <summary>Ghi mảnh cuối. Gọi đúng một lần; gọi lại không làm gì.</summary>
     public void Close()
     {
         if (closed) return;
         closed = true;
-        CloseMdat();
-        WriteMoovAtEnd();
+        FlushFragment();
+        stream.Flush();
     }
 
-    // ------------------------------------------------------------------ moov
+    long Delta() => deltaTicks > 0 ? deltaTicks : Timescale / 30;
+
+    // -------------------------------------------------------------- mảnh
+    void FlushFragment()
+    {
+        if (pending.Count == 0) return;
+        var count = pending.Count;
+        var delta = Delta();
+        var baseDts = (ulong)dtsTicks;
+        var dts = dtsTicks;
+
+        var tfhd = new List<byte> { 0, 0, 0x02, 0 };            // flags 0x020000: default-base-is-moof
+        U32(tfhd, 1);                                           // track_ID
+
+        var tfdt = new List<byte> { 1, 0, 0, 0 };               // version 1 → baseMediaDecodeTime 64-bit
+        U64(tfdt, baseDts);
+
+        var trun = new List<byte> { 1, 0, 0x0F };               // version 1; flags: data-offset | duration | size | flags | composition offset
+        trun.Add(0x01);                                         // 0x000001 + 0x000100 + 0x000200 + 0x000400 + 0x000800
+        U32(trun, (uint)count);
+        U32(trun, 0);                                           // data_offset — vá sau khi biết kích thước moof
+        foreach (var s in pending)
+        {
+            U32(trun, (uint)delta);
+            U32(trun, (uint)s.Data.Length);
+            U32(trun, s.Key ? FlagSync : FlagNonSync);
+            U32(trun, unchecked((uint)((long)s.Pts - dts)));     // composition offset (có dấu, v1)
+            dts += delta;
+        }
+
+        var mfhd = new List<byte> { 0, 0, 0, 0 };
+        U32(mfhd, ++sequence);
+
+        var traf = Box("traf", Box("tfhd", tfhd.ToArray()), Box("tfdt", tfdt.ToArray()), Box("trun", trun.ToArray()));
+        var moofBody = Concat(Box("mfhd", mfhd.ToArray()), traf);
+        var moof = Box("moof", moofBody);
+        var dataOffset = (uint)(moof.Length + 16);              // sau moof và header mdat 16 byte (largesize)
+
+        // vá data_offset: 4 (version+flags) + 4 (sample_count) rồi tới trường đầu tiên của trun
+        var trunAt = FindBox(moof, "trun");
+        WriteU32At(moof, trunAt + 8 + 8, dataOffset);
+
+        stream.Write(moof);
+        var mdatAt = stream.Position;
+        WriteU32(stream, 1);                                    // largesize: bản ghi dài không bị giới hạn 4 GB
+        WriteAscii(stream, "mdat");
+        WriteU64(stream, 0);
+        foreach (var s in pending) stream.Write(s.Data);
+        var end = stream.Position;
+        stream.Position = mdatAt + 8;
+        WriteU64(stream, (ulong)(end - mdatAt));
+        stream.Position = end;
+        stream.Flush();
+
+        dtsTicks += (long)count * delta;
+        pending.Clear();
+    }
+
+    static int FindBox(byte[] buf, string type)
+    {
+        for (var i = 4; i + 4 <= buf.Length; i++)
+            if (buf[i] == (byte)type[0] && buf[i + 1] == (byte)type[1] && buf[i + 2] == (byte)type[2] && buf[i + 3] == (byte)type[3])
+                return i - 4;
+        return -1;
+    }
+
+    static void WriteU32At(byte[] buf, int at, uint value)
+    {
+        buf[at] = (byte)(value >> 24); buf[at + 1] = (byte)(value >> 16);
+        buf[at + 2] = (byte)(value >> 8); buf[at + 3] = (byte)value;
+    }
+
+    // -------------------------------------------------------------- moov
     void WriteMoov()
     {
-        var mvhd = new List<byte> { 0, 0, 0, 0 };              // version 0, flags 0
+        var mvhd = new List<byte> { 0, 0, 0, 0 };
         U32(mvhd, 0); U32(mvhd, 0);                            // creation, modification
-        U32(mvhd, 1000); U32(mvhd, DurationMs());              // timescale, duration
+        U32(mvhd, 1000); U32(mvhd, 0);                         // timescale, duration 0 (phân mảnh: độ dài do các mảnh quyết định)
         U32(mvhd, 0x0001_0000);                                // rate 1.0
-        U16(mvhd, 0x0100); U16(mvhd, 0); U32(mvhd, 0); U32(mvhd, 0);   // volume, reserved, reserved[2]
+        U16(mvhd, 0x0100); U16(mvhd, 0); U32(mvhd, 0); U32(mvhd, 0);
         UnityMatrix(mvhd);
-        for (var i = 0; i < 6; i++) U32(mvhd, 0);              // pre_defined[6]
+        for (var i = 0; i < 6; i++) U32(mvhd, 0);
         U32(mvhd, 2);                                          // next_track_ID
+
+        var trex = new List<byte> { 0, 0, 0, 0 };
+        U32(trex, 1);                                          // track_ID
+        U32(trex, 1);                                          // default_sample_description_index
+        U32(trex, 0); U32(trex, 0); U32(trex, 0);              // duration, size, flags mặc định
 
         var moov = new List<byte>();
         moov.AddRange(Box("mvhd", mvhd.ToArray()));
         moov.AddRange(Box("trak", Tkhd(), Mdia()));
+        moov.AddRange(Box("mvex", Box("trex", trex.ToArray())));
         BoxTo(stream, "moov", moov.ToArray());
     }
 
     byte[] Tkhd()
     {
-        var b = new List<byte> { 0, 0, 0, 7 };                 // flags: enabled | in movie | in preview
-        U32(b, 0); U32(b, 0);                                  // creation, modification
+        var b = new List<byte> { 0, 0, 0, 7 };                 // enabled | in movie | in preview
+        U32(b, 0); U32(b, 0);
         U32(b, 1);                                             // track_ID
-        U32(b, 0);                                             // reserved
-        U32(b, DurationMs());                                  // duration (movie timescale)
-        U32(b, 0); U32(b, 0);                                  // reserved[2]
-        U16(b, 0); U16(b, 0);                                  // layer, alternate_group
-        U16(b, 0); U16(b, 0);                                  // volume (0 for video), reserved
+        U32(b, 0);
+        U32(b, 0);                                             // duration 0
+        U32(b, 0); U32(b, 0);
+        U16(b, 0); U16(b, 0);
+        U16(b, 0); U16(b, 0);
         UnityMatrix(b);
-        U32(b, (uint)width << 16); U32(b, (uint)height << 16); // 16.16 fixed point
+        U32(b, (uint)width << 16); U32(b, (uint)height << 16);
         return Box("tkhd", b.ToArray());
     }
 
@@ -148,8 +203,8 @@ public sealed class Mp4Writer
     {
         var mdhd = new List<byte> { 0, 0, 0, 0 };
         U32(mdhd, 0); U32(mdhd, 0);
-        U32(mdhd, Timescale); U32(mdhd, DurationTicks());
-        U16(mdhd, 0x55C4);                                     // language: 'und'
+        U32(mdhd, Timescale); U32(mdhd, 0);                    // duration 0
+        U16(mdhd, 0x55C4);                                     // 'und'
         U16(mdhd, 0);
 
         var hdlr = new List<byte> { 0, 0, 0, 0 };
@@ -159,35 +214,24 @@ public sealed class Mp4Writer
         Ascii(hdlr, "ControlPhone");
         hdlr.Add(0);
 
-        var vmhd = new List<byte> { 0, 0, 0, 1 };              // flags 1
+        var vmhd = new List<byte> { 0, 0, 0, 1 };
         U16(vmhd, 0); U16(vmhd, 0); U16(vmhd, 0); U16(vmhd, 0);
 
-        var url = new List<byte> { 0, 0, 0, 1 };               // flags 1: dữ liệu nằm trong tệp này
+        var url = new List<byte> { 0, 0, 0, 1 };
         var dref = new List<byte> { 0, 0, 0, 0 };
         U32(dref, 1);
         dref.AddRange(Box("url ", url.ToArray()));
         var dinf = Box("dinf", Box("dref", dref.ToArray()));
 
-        var stbl = new List<byte>();
-        stbl.AddRange(Box("stsd", Stsd()));
-        stbl.AddRange(Box("stts", Stts()));
-        if (samples.Any(s => !s.Key)) stbl.AddRange(Box("stss", Stss()));
-        if (samples.Any(s => s.Pts != (uint)samples.IndexOf(s) * FrameDelta())) stbl.AddRange(Box("ctts", Ctts()));
-        stbl.AddRange(Box("stsc", Stsc()));
-        stbl.AddRange(Box("stsz", Stsz()));
-        stbl.AddRange(Box("stco", Stco()));
+        // stbl rỗng: mọi bảng mẫu nằm trong các mảnh, không ở đây
+        var stbl = Concat(Box("stsd", Stsd()), Box("stts", EmptyTable()), Box("stsc", EmptyTable()),
+                          Box("stsz", new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }), Box("stco", EmptyTable()));
 
-        var minf = new List<byte>();
-        minf.AddRange(Box("vmhd", vmhd.ToArray()));
-        minf.AddRange(dinf);
-        minf.AddRange(Box("stbl", stbl.ToArray()));
-
-        var mdia = new List<byte>();
-        mdia.AddRange(Box("mdhd", mdhd.ToArray()));
-        mdia.AddRange(Box("hdlr", hdlr.ToArray()));
-        mdia.AddRange(Box("minf", minf.ToArray()));
-        return Box("mdia", mdia.ToArray());
+        var minf = Concat(Box("vmhd", vmhd.ToArray()), dinf, Box("stbl", stbl));
+        return Box("mdia", Concat(Box("mdhd", mdhd.ToArray()), Box("hdlr", hdlr.ToArray()), Box("minf", minf)));
     }
+
+    static byte[] EmptyTable() => new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 };   // version+flags, entry_count = 0
 
     byte[] Stsd()
     {
@@ -196,17 +240,17 @@ public sealed class Mp4Writer
         avcC.Add(1); U16(avcC, (ushort)pps.Length); avcC.AddRange(pps);
 
         var e = new List<byte>();
-        for (var i = 0; i < 6; i++) e.Add(0);                  // reserved
+        for (var i = 0; i < 6; i++) e.Add(0);
         U16(e, 1);                                             // data_reference_index
-        U16(e, 0); U16(e, 0);                                  // pre_defined, reserved
-        U32(e, 0); U32(e, 0); U32(e, 0);                       // pre_defined[3]
+        U16(e, 0); U16(e, 0);
+        U32(e, 0); U32(e, 0); U32(e, 0);
         U16(e, (ushort)width); U16(e, (ushort)height);
         U32(e, 0x0048_0000); U32(e, 0x0048_0000);              // 72 dpi
-        U32(e, 0);                                             // reserved
+        U32(e, 0);
         U16(e, 1);                                             // frame_count
-        for (var i = 0; i < 32; i++) e.Add(0);                 // compressor name (rỗng)
-        U16(e, 0x0018);                                        // depth 24
-        U16(e, 0xFFFF);                                        // pre_defined -1
+        for (var i = 0; i < 32; i++) e.Add(0);
+        U16(e, 0x0018);                                        // depth
+        U16(e, 0xFFFF);
         e.AddRange(Box("avcC", avcC.ToArray()));
 
         var b = new List<byte> { 0, 0, 0, 0 };
@@ -215,100 +259,37 @@ public sealed class Mp4Writer
         return b.ToArray();
     }
 
-    /// <summary>
-    /// Nhịp khung suy ra từ khoảng trình chiếu: (PTS cuối − PTS đầu) / (số khung − 1). Điện thoại báo PTS có jitter,
-    /// nên lấy nhịp trung bình cho stts một dòng thay vì chép jitter đó vào tệp.
-    /// </summary>
-    uint FrameDelta()
-    {
-        if (samples.Count < 2) return Timescale / 30;
-        var ordered = samples.Select(s => (long)s.Pts).OrderBy(x => x).ToList();
-        var span = ordered[^1] - ordered[0];
-        return (uint)Math.Max(1, Math.Round(span / (double)(samples.Count - 1)));
-    }
-
-    byte[] Stts()
-    {
-        var b = new List<byte> { 0, 0, 0, 0 };
-        U32(b, 1);
-        U32(b, (uint)Math.Max(1, samples.Count));
-        U32(b, FrameDelta());
-        return b.ToArray();
-    }
-
-    /// <summary>
-    /// ctts: PTS − DTS. DTS đi đều theo thứ tự giải mã; khung B có PTS lùi lại nên lệch dương ở các khung đứng trước.
-    /// Lệch âm (khi thiếu thông tin) bị kẹp về 0 — tệp vẫn phát đúng số khung và đúng thời lượng.
-    /// </summary>
-    byte[] Ctts()
-    {
-        var delta = FrameDelta();
-        var runs = new List<(uint Count, uint Offset)>();
-        for (var i = 0; i < samples.Count; i++)
-        {
-            var dts = (long)i * delta;
-            var offset = (uint)Math.Max(0, samples[i].Pts - dts);
-            if (runs.Count > 0 && runs[^1].Offset == offset) runs[^1] = (runs[^1].Count + 1, offset);
-            else runs.Add((1, offset));
-        }
-        var b = new List<byte> { 0, 0, 0, 0 };
-        U32(b, (uint)runs.Count);
-        foreach (var (count, offset) in runs) { U32(b, count); U32(b, offset); }
-        return b.ToArray();
-    }
-
-    byte[] Stss()
-    {
-        var keys = new List<uint>();
-        for (var i = 0; i < samples.Count; i++) if (samples[i].Key) keys.Add((uint)(i + 1));
-        var b = new List<byte> { 0, 0, 0, 0 };
-        U32(b, (uint)keys.Count);
-        foreach (var k in keys) U32(b, k);
-        return b.ToArray();
-    }
-
-    byte[] Stsc()
-    {
-        var b = new List<byte> { 0, 0, 0, 0 };
-        U32(b, 1);                                             // mỗi mẫu là một chunk
-        U32(b, 1); U32(b, 1); U32(b, 1);
-        return b.ToArray();
-    }
-
-    byte[] Stsz()
-    {
-        var b = new List<byte> { 0, 0, 0, 0 };
-        U32(b, 0);                                             // 0 = kích thước riêng cho từng mẫu
-        U32(b, (uint)samples.Count);
-        foreach (var s in samples) U32(b, (uint)s.Size);
-        return b.ToArray();
-    }
-
-    /// <summary>
-    /// Bảng vị trí: một dòng cho mỗi mẫu. Cần như vậy vì sau mỗi điểm lưu, các khung nằm rải ở nhiều hộp mdat
-    /// (moov được chèn vào giữa), nên không thể dùng một chunk duy nhất.
-    /// </summary>
-    byte[] Stco()
-    {
-        var b = new List<byte> { 0, 0, 0, 0 };
-        U32(b, (uint)samples.Count);
-        foreach (var s in samples) U32(b, (uint)s.Offset);
-        return b.ToArray();
-    }
-
-    uint DurationTicks() => samples.Count == 0 ? 0 : (uint)samples.Count * FrameDelta();
-
-    uint DurationMs() => (uint)Math.Round(DurationTicks() * 1000.0 / Timescale);
-
-    // --------------------------------------------------------------- helpers
     void WriteFtyp()
     {
         var b = new List<byte>();
         Ascii(b, "isom");
-        U32(b, 0x200);
-        foreach (var brand in new[] { "isom", "iso2", "avc1", "mp41" }) Ascii(b, brand);
+        U32(b, 512);
+        Ascii(b, "isom"); Ascii(b, "iso2"); Ascii(b, "avc1"); Ascii(b, "mp41");
         BoxTo(stream, "ftyp", b.ToArray());
     }
+
+    // -------------------------------------------------------------- tiện ích
+    static byte[] Concat(params byte[][] parts)
+    {
+        var total = 0;
+        foreach (var p in parts) total += p.Length;
+        var b = new byte[total];
+        var at = 0;
+        foreach (var p in parts) { Buffer.BlockCopy(p, 0, b, at, p.Length); at += p.Length; }
+        return b;
+    }
+
+    static byte[] Box(string type, params byte[][] children)
+    {
+        var body = Concat(children);
+        var b = new byte[8 + body.Length];
+        WriteU32At(b, 0, (uint)b.Length);
+        Encoding.ASCII.GetBytes(type, 0, 4, b, 4);
+        Buffer.BlockCopy(body, 0, b, 8, body.Length);
+        return b;
+    }
+
+    static void BoxTo(Stream s, string type, byte[] body) => s.Write(Box(type, body));
 
     static void UnityMatrix(List<byte> b)
     {
@@ -317,28 +298,29 @@ public sealed class Mp4Writer
         U32(b, 0); U32(b, 0); U32(b, 0x4000_0000);
     }
 
-    static byte[] Box(string type, params byte[][] parts)
+    static void U16(List<byte> b, ushort v) { b.Add((byte)(v >> 8)); b.Add((byte)v); }
+
+    static void U32(List<byte> b, uint v)
     {
-        var size = 8 + parts.Sum(p => p.Length);
-        var b = new byte[size];
-        BinaryPrimitives.WriteInt32BigEndian(b, size);
-        Encoding.ASCII.GetBytes(type, b.AsSpan(4, 4));
-        var at = 8;
-        foreach (var p in parts) { p.CopyTo(b, at); at += p.Length; }
-        return b;
+        b.Add((byte)(v >> 24)); b.Add((byte)(v >> 16)); b.Add((byte)(v >> 8)); b.Add((byte)v);
     }
 
-    static void BoxTo(Stream s, string type, byte[] body)
+    static void U64(List<byte> b, ulong v)
     {
-        WriteU32(s, (uint)(8 + body.Length));
-        WriteAscii(s, type);
-        s.Write(body);
+        for (var shift = 56; shift >= 0; shift -= 8) b.Add((byte)(v >> shift));
     }
 
     static void Ascii(List<byte> b, string s) => b.AddRange(Encoding.ASCII.GetBytes(s));
-    static void U16(List<byte> b, ushort v) { b.Add((byte)(v >> 8)); b.Add((byte)v); }
-    static void U32(List<byte> b, uint v) { b.Add((byte)(v >> 24)); b.Add((byte)(v >> 16)); b.Add((byte)(v >> 8)); b.Add((byte)v); }
-    static void WriteU32(Stream s, uint v) { Span<byte> t = stackalloc byte[4]; BinaryPrimitives.WriteUInt32BigEndian(t, v); s.Write(t); }
-    static void WriteU64(Stream s, ulong v) { Span<byte> t = stackalloc byte[8]; BinaryPrimitives.WriteUInt64BigEndian(t, v); s.Write(t); }
+
+    static void WriteU32(Stream s, uint v)
+    {
+        s.WriteByte((byte)(v >> 24)); s.WriteByte((byte)(v >> 16)); s.WriteByte((byte)(v >> 8)); s.WriteByte((byte)v);
+    }
+
     static void WriteAscii(Stream s, string v) => s.Write(Encoding.ASCII.GetBytes(v));
+
+    static void WriteU64(Stream s, ulong v)
+    {
+        for (var shift = 56; shift >= 0; shift -= 8) s.WriteByte((byte)(v >> shift));
+    }
 }

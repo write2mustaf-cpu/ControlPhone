@@ -3,6 +3,55 @@
 All notable changes to ControlPhone. This file lists only work that is actually implemented and testable in this
 repository — no planned features are listed as done.
 
+## 3.42.0 — fragmented MP4: watch it while it records, lose ~1 s at most
+
+3.41.0 made a recording survive a crash, but only by rewriting the index every 5 s: the file stayed unplayable until the first
+checkpoint, a kill lost up to 5 s, and every rewrite cost a full index pass over all frames seen so far.
+
+The format itself was the limitation. Now the writer produces **fragmented MP4**: `ftyp`, one `moov` (with `mvex`/`trex` and an
+empty sample table), then a `moof`+`mdat` pair every 30 frames (~1 s). Each fragment carries its own `tfhd`/`tfdt`/`trun`, so it
+is self-describing.
+
+What that changes, concretely:
+
+| | 3.41.0 | 3.42.0 |
+|---|---|---|
+| Play while recording | no (file has no index until a checkpoint) | **yes** — every finished fragment is readable |
+| Loss if the app dies | up to 5 s | **up to 29 frames (~1 s)** |
+| Memory for a 3-hour recording | grows with frame count (sample table) | **constant** — only 30 frames buffered |
+| Index cost while recording | full rewrite per checkpoint | one small `trun` per fragment |
+
+The `free`-box trick from 3.41.0 is gone: there is exactly one `moov` and no stale index to neutralise.
+
+### Timing
+DTS is uniform, derived from a smoothed estimate of the PTS delta (a B-frame's PTS steps backwards, so only positive deltas feed
+the estimate, and deltas faster than 6 fps are rejected as glitches). Reordering is expressed the correct way for fragmented
+MP4 — a signed composition offset per sample in `trun` version 1 — instead of a separate `ctts`.
+
+### Verified with ffprobe on real files
+| Case | Result |
+|---|---|
+| 180 frames, closed | 180 frames · 5.998 s · 6 fragments · no decode errors |
+| 90 frames with B-frames | 90 frames · 2.999 s · High profile · keyframes at 0 / 1.0 / 2.0 s |
+| 100 frames, then **killed without close** | the `.part` alone reads **90 frames · 2.999 s** (3 fragments) |
+| **copied while still recording**, at frame 65 | the copy plays: **60 frames · 1.999 s** |
+| rotation 360×640 → 640×360 | 45 frames 1.4995 s · 60 frames 1.9993 s, both decode clean |
+| seek to 1.0 s and 2.0 s | decodes without error |
+
+The one bug the tests caught: the first version pointed `trun`'s `data_offset` at `moof + 8`, but the `mdat` header here is the
+16-byte largesize form. Every NAL was parsed 8 bytes off, and ffmpeg reported thousands of "Invalid NAL unit size". Fixed to
+`moof + 16`; the frames then read back exactly.
+
+### Self-check 621 → 626
+`RecorderChecks` now asserts the file is fragmented (`moof` present), that exactly one `moov` exists, that no stale index box
+remains, that there is one fragment per 30 frames, and that each fragment carries `tfdt` and `trun`.
+
+### Limits
+- Loss on a kill is bounded by one fragment (~1 s), still not zero: the in-flight fragment is not on disk yet.
+- Rotation still produces two files.
+- Video only.
+- Verified on Linux against the real code (ffmpeg 7.1.5), not on a physical phone.
+
 ## 3.41.0 — a recording that survives the app dying, and rotation
 
 3.40.0 wrote a valid MP4 only if you pressed stop. Two real situations broke that promise, and testing found both.

@@ -891,11 +891,15 @@ public static class SelfCheck
             if (size <= 0) break;
             at += size;
         }
-        Check(top.Count == 2 && top[0] == "ftyp" && top[1] == "mdat", "the file starts with ftyp then mdat", string.Join(",", top));
+        Check(top.Count >= 4 && top[0] == "ftyp" && top[1] == "moov" && top[2] == "moof" && top[3] == "mdat",
+              "the file starts with ftyp, one moov, then fragments", string.Join(",", top));
         Check(Contains(bytes, "moov") && Contains(bytes, "mvhd") && Contains(bytes, "trak") && Contains(bytes, "tkhd") &&
               Contains(bytes, "mdia") && Contains(bytes, "minf"), "the moov and its boxes are present");
         Check(Contains(bytes, "stsd") && Contains(bytes, "avcC") && Contains(bytes, "stts") && Contains(bytes, "stsz") &&
               Contains(bytes, "stco") && Contains(bytes, "avc1"), "the sample table and the avcC description are present");
+        Check(Contains(bytes, "mvex") && Contains(bytes, "trex"), "mvex/trex declare the fragment defaults");
+        Check(Contains(bytes, "mfhd") && Contains(bytes, "tfhd") && Contains(bytes, "tfdt") && Contains(bytes, "trun"),
+              "each fragment carries its own header, decode time and run table");
         Check(Contains(bytes, "avcC") && Find(bytes, "avcC") + 4 + 4 < bytes.Length, "avcC is written inside avc1");
         var avcCAt = Find(bytes, "avcC") + 4;
         Check(bytes[avcCAt] == 1 && bytes[avcCAt + 1] == 0x42 && bytes[avcCAt + 4] == 0xFF && bytes[avcCAt + 5] == 0xE1,
@@ -906,7 +910,13 @@ public static class SelfCheck
         var wb = new Video.Mp4Writer(withB, 720, 1280, spsBuf, ppsBuf);
         foreach (var pts in new uint[] { 0, 3000, 9000, 6000 }) wb.AddSample(sample, pts, pts == 0);
         wb.Close();
-        Check(Contains(withB.ToArray(), "ctts"), "frames out of display order get a ctts box");
+        // trong MP4 phân mảnh, thứ tự trình chiếu nằm ở composition offset của trun (version 1), không phải hộp ctts
+        var bBytes = withB.ToArray();
+        var trunAt = Find(bBytes, "trun");
+        // Find() trả về vị trí chuỗi loại hộp, nên byte version nằm ở +4 và ba byte flags ở +5..+7
+        Check(trunAt > 0 && bBytes[trunAt + 4] == 1 && (bBytes[trunAt + 6] & 0x08) == 0x08 && !Contains(bBytes, "ctts"),
+              "frames out of display order get signed composition offsets in trun v1",
+              trunAt > 0 ? $"v{bBytes[trunAt + 4]} flags 0x{bBytes[trunAt + 5]:X2}{bBytes[trunAt + 6]:X2}{bBytes[trunAt + 7]:X2}" : "no trun");
 
         var one = new MemoryStream();
         var w1 = new Video.Mp4Writer(one, 100, 200, spsBuf, ppsBuf);
@@ -955,17 +965,22 @@ public static class SelfCheck
             Check(one.Frames == 40 && one.Segments.Count == 1 && File.Exists(onePath) && !File.Exists(onePath + ".part"),
                   "a finished recording is renamed from .part and keeps every frame", $"{one.Frames} {one.Segments.Count}");
 
-            // đóng tệp sau điểm lưu: moov cuối cùng phải là bản mới nhất, bản cũ bị vô hiệu hoá thành 'free'
-            var cpPath = Path.Combine(dir, "checkpoint.mp4");
+            // MP4 phân mảnh: mỗi mảnh tự mang chỉ mục, nên tệp đọc được ngay cả khi chưa đóng
+            var cpPath = Path.Combine(dir, "fragmented.mp4");
             var cp = Video.ScreenRecorder.TryStart(cpPath, config, 320, 640)!;
-            for (var i = 0; i < Video.ScreenRecorder.CheckpointFrames + 20; i++)
+            for (var i = 0; i < Video.Mp4Writer.FragmentSamples + 20; i++)
                 cp.Push(i % 20 == 0 ? idr : p, i % 20 == 0, i * 33_333L);
             cp.Dispose();
             var cpBytes = File.ReadAllBytes(cpPath);
-            Check(Contains(cpBytes, "free"), "an older moov is neutralised to 'free' after a checkpoint");
-            Check(Count(cpBytes, "moov") == 1, "exactly one authoritative moov remains", Count(cpBytes, "moov").ToString());
-            Check(Contains(cpBytes, "stco") && cp.Frames == Video.ScreenRecorder.CheckpointFrames + 20,
-                  "frames after the checkpoint are still in the file", cp.Frames.ToString());
+            Check(Count(cpBytes, "moof") >= 1, "the recording is fragmented (moof boxes present)", Count(cpBytes, "moof").ToString());
+            Check(Count(cpBytes, "moov") == 1, "exactly one moov header", Count(cpBytes, "moov").ToString());
+            Check(!Contains(cpBytes, "free"), "no stale index box is left behind");
+            Check(cp.Frames == Video.Mp4Writer.FragmentSamples + 20,
+                  "frames after the first fragment are kept", cp.Frames.ToString());
+            var expectFragments = (cp.Frames + Video.Mp4Writer.FragmentSamples - 1) / Video.Mp4Writer.FragmentSamples;
+            Check(Count(cpBytes, "moof") == expectFragments, "one fragment per 30 frames",
+                  $"{Count(cpBytes, "moof")} vs {expectFragments}");
+            Check(Contains(cpBytes, "tfdt") && Contains(cpBytes, "trun"), "each fragment carries its own decode time and run table");
 
             // xoay màn hình: SPS mới + kích thước mới → tệp thứ hai, cả hai đều tồn tại
             var rotPath = Path.Combine(dir, "rotate.mp4");
