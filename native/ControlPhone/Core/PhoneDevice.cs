@@ -193,6 +193,9 @@ public sealed class PhoneDevice : INotifyPropertyChanged
     /// <summary>Gói cấu hình (SPS/PPS) gần nhất — cần để mở tệp MP4.</summary>
     internal byte[]? RecordConfig;
 
+    /// <summary>Số tệp bản ghi đã chốt — tăng khi màn hình xoay giữa lúc ghi.</summary>
+    internal int RecordSegmentsSeen;
+
     /// <summary>Tệp ghi hình đang chạy (null = không ghi). Chỉ luồng video chạm vào.</summary>
     internal Video.ScreenRecorder? Recorder;
 
