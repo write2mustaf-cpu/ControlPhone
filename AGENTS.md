@@ -75,7 +75,7 @@ npm run i18n:check                  # key coverage per language
 - New AI features must go through `AiToolHost` (schema + `Sensitive` flag) so the assistant stays auditable.
 - Tool output sent back to the model is truncated (`AiAgent.TruncateForModel`) and declared untrusted in the system
   prompt (rule 11) — keep both when touching the agent loop.
-- `--selfcheck` is the regression suite (621 checks as of 3.41.0): every new pure helper gets a `Check(...)` line, and
+- `--selfcheck` is the regression suite (623 checks as of 3.42.0): every new pure helper gets a `Check(...)` line, and
   CI runs it twice (build output + installed copy from the installer).
 
 ## "The app exits by itself" — read this first
@@ -112,6 +112,9 @@ plus `Video/Avcc.cs`. Verify with `ffmpeg`/`ffprobe` on Linux: synthesize H.264 
 duration. Clamping non-monotonic PTS breaks B-frames — that is why `ctts` exists. A `moov` cannot be rewritten in place while
 samples follow it: append the new one and rename the old to `free` (appending two real `moov` boxes silently truncates the
 recording for ffmpeg, which reads the first). Rotation must split the file and each segment must start on an IDR.
+3.42.0 replaced that design with fragmented MP4 (`moof`+`mdat` every 30 frames, `trun` v1 composition offsets, `mvex`/`trex`):
+playable while recording, ≤1 s lost on a kill, constant memory. In `trun`, `data_offset` must account for the **16-byte
+largesize `mdat` header** — an 8-byte assumption shifts every NAL and produces "Invalid NAL unit size" floods.
 
 ## Native handles have no second chance
 `H264Decoder` wraps `avcodec` allocations and has **no finalizer**: a dropped reference leaks native memory silently, and the

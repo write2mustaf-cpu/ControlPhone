@@ -955,17 +955,22 @@ public static class SelfCheck
             Check(one.Frames == 40 && one.Segments.Count == 1 && File.Exists(onePath) && !File.Exists(onePath + ".part"),
                   "a finished recording is renamed from .part and keeps every frame", $"{one.Frames} {one.Segments.Count}");
 
-            // đóng tệp sau điểm lưu: moov cuối cùng phải là bản mới nhất, bản cũ bị vô hiệu hoá thành 'free'
-            var cpPath = Path.Combine(dir, "checkpoint.mp4");
+            // MP4 phân mảnh: mỗi mảnh tự mang chỉ mục, nên tệp đọc được ngay cả khi chưa đóng
+            var cpPath = Path.Combine(dir, "fragmented.mp4");
             var cp = Video.ScreenRecorder.TryStart(cpPath, config, 320, 640)!;
-            for (var i = 0; i < Video.ScreenRecorder.CheckpointFrames + 20; i++)
+            for (var i = 0; i < Video.Mp4Writer.FragmentSamples + 20; i++)
                 cp.Push(i % 20 == 0 ? idr : p, i % 20 == 0, i * 33_333L);
             cp.Dispose();
             var cpBytes = File.ReadAllBytes(cpPath);
-            Check(Contains(cpBytes, "free"), "an older moov is neutralised to 'free' after a checkpoint");
-            Check(Count(cpBytes, "moov") == 1, "exactly one authoritative moov remains", Count(cpBytes, "moov").ToString());
-            Check(Contains(cpBytes, "stco") && cp.Frames == Video.ScreenRecorder.CheckpointFrames + 20,
-                  "frames after the checkpoint are still in the file", cp.Frames.ToString());
+            Check(Count(cpBytes, "moof") >= 1, "the recording is fragmented (moof boxes present)", Count(cpBytes, "moof").ToString());
+            Check(Count(cpBytes, "moov") == 1, "exactly one moov header", Count(cpBytes, "moov").ToString());
+            Check(!Contains(cpBytes, "free"), "no stale index box is left behind");
+            Check(cp.Frames == Video.Mp4Writer.FragmentSamples + 20,
+                  "frames after the first fragment are kept", cp.Frames.ToString());
+            var expectFragments = (cp.Frames + Video.Mp4Writer.FragmentSamples - 1) / Video.Mp4Writer.FragmentSamples;
+            Check(Count(cpBytes, "moof") == expectFragments, "one fragment per 30 frames",
+                  $"{Count(cpBytes, "moof")} vs {expectFragments}");
+            Check(Contains(cpBytes, "tfdt") && Contains(cpBytes, "trun"), "each fragment carries its own decode time and run table");
 
             // xoay màn hình: SPS mới + kích thước mới → tệp thứ hai, cả hai đều tồn tại
             var rotPath = Path.Combine(dir, "rotate.mp4");
