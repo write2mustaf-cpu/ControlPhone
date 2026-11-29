@@ -31,6 +31,10 @@ public interface IAiHost
     Task<string> TapAsync(string id, double nx, double ny, int holdMs, CancellationToken ct);
     /// <summary>Vuốt từ điểm này tới điểm kia trong <paramref name="ms"/> mili giây (toạ độ chuẩn hoá 0..1).</summary>
     Task<string> SwipeAsync(string id, double x1, double y1, double x2, double y2, int ms, CancellationToken ct);
+    /// <summary>Kích thước màn hình thật (pixel) của máy — 0 nếu không đọc được.</summary>
+    Task<(int W, int H)> ScreenSizeAsync(string id, CancellationToken ct);
+    /// <summary>Cây giao diện hiện tại (XML của uiautomator) — null nếu máy không trả lời.</summary>
+    Task<string?> UiDumpAsync(string id, CancellationToken ct);
     void OpenViewer(string id);
     void OpenSupport();
     void OpenAiSettings();
@@ -189,6 +193,16 @@ public sealed class AiToolHost
                    ("ms", "integer", "Swipe duration in ms (default 300, max 5000)", false)), true,
             (a, ct) => Tap(a, ct)),
 
+        new("screen_text", "Read the screen as TEXT instead of pixels: every visible label, button and field with its centre in screen pixels. Cheaper and more exact than look, works with text-only models, and immune to language/DPI guessing. Use it before tap_text, or instead of look when you only need words.",
+            Schema(("device", "string", DeviceArgReq, true), ("max", "integer", "Maximum elements to list (default 60, max 200)", false)), true,
+            (a, ct) => ScreenText(a, ct)),
+
+        new("tap_text", "Tap the control whose label is exactly this text (or the closest partial match). No coordinates: the app reads the real UI tree and taps the element's centre. If several controls match, it refuses and lists them — then use tap with a look.",
+            Schema(("device", "string", DeviceArgReq, true), ("text", "string", "Label on the button/field, e.g. OK, Settings, تسجيل الدخول", true),
+                   ("id", "string", "Resource id instead of text, e.g. com.android.settings:id/search", false),
+                   ("index", "integer", "Which match to use when several exist (1 = first)", false)), true,
+            (a, ct) => TapText(a, ct)),
+
         new("read_ai_audit", "Read the audit log of what the AI actually executed: tool name, phone targets, duration, result. Read-only.",
             Schema(("lines", "integer", "How many entries (default 30, max 200)", false)), false, (a, ct) =>
             {
@@ -312,6 +326,71 @@ public sealed class AiToolHost
         return new AiToolResult(true,
             $"Tapped #{hit.Num} {hit.Name} at ({x:0}, {y:0}) in the {shot.ImgW}×{shot.ImgH} screenshot = {ny * 100:0.0} % down the screen ({mode}). Call look again to verify what changed.",
             $"tapped #{hit.Num} at ({x:0},{y:0})");
+    }
+
+    // ---------------- đọc màn hình bằng chữ, bấm theo tên ----------------
+    /// <summary>
+    /// Đọc cây giao diện: chính xác hơn ảnh, rẻ hơn ảnh, và là con đường duy nhất cho mô hình không có thị giác.
+    /// </summary>
+    async Task<AiToolResult> ScreenText(JsonObject a, CancellationToken ct)
+    {
+        var (hit, problem) = MatchOne(AllTargets(), S(a, "device"));
+        if (hit == null) return new AiToolResult(false, problem, "no target");
+        var xml = await host.UiDumpAsync(hit.Id, ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(xml))
+            return new AiToolResult(false,
+                $"#{hit.Num} did not return a UI dump. The screen may be off, or the phone is busy — turn it on and try again, or use look for a screenshot.",
+                "no UI dump");
+        var nodes = AiUiTree.Parse(xml);
+        if (nodes.Count == 0)
+            return new AiToolResult(false, $"#{hit.Num} returned a UI dump with no readable elements (it may be a game or a video surface). Use look instead.",
+                "empty UI dump");
+        var max = Math.Clamp(I(a, "max", 60), 5, 200);
+        return new AiToolResult(true,
+            $"#{hit.Num} {hit.Name} — {nodes.Count} elements visible (★ = tapable):\n" + AiUiTree.Compact(nodes, max),
+            $"read {nodes.Count} elements on #{hit.Num}");
+    }
+
+    /// <summary>
+    /// Bấm theo tên nút: đọc cây giao diện, tìm phần tử, bấm tâm của nó. Nhiều kết quả trùng tên thì từ chối và liệt kê —
+    /// bấm nhầm nút "OK" thứ hai trên một hộp thoại xoá dữ liệu là lỗi không thể sửa.
+    /// </summary>
+    async Task<AiToolResult> TapText(JsonObject a, CancellationToken ct)
+    {
+        var (hit, problem) = MatchOne(AllTargets(), S(a, "device"));
+        if (hit == null) return new AiToolResult(false, problem, "no target");
+        var text = S(a, "text");
+        var id = S(a, "id");
+        if (text.Length == 0 && id.Length == 0)
+            return new AiToolResult(false, "Give either text or id.", "missing text");
+
+        var xml = await host.UiDumpAsync(hit.Id, ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(xml))
+            return new AiToolResult(false, $"#{hit.Num} did not return a UI dump — the screen may be off. Use screen_text to check.", "no UI dump");
+        var nodes = AiUiTree.Parse(xml);
+        var matches = text.Length > 0 ? AiUiTree.Find(nodes, text) : AiUiTree.FindById(nodes, id);
+        if (matches.Count == 0)
+            return new AiToolResult(false,
+                $"No control labelled \"{text}{id}\" on #{hit.Num}. Call screen_text on it to see the exact labels currently on screen.",
+                "label not found");
+
+        var index = I(a, "index", 1);
+        if (matches.Count > 1 && index <= 0)
+            return new AiToolResult(false,
+                $"{matches.Count} controls match \"{text}\":\n" + string.Join("\n", matches.Select(m => $"  {m.Label} · {m.CenterX},{m.CenterY}")) +
+                "\nPick one with index=1..N, or use look and tap with a coordinate.",
+                $"{matches.Count} matches — needs a choice");
+        var chosen = matches[Math.Clamp(index, 1, matches.Count) - 1];
+
+        var (w, h) = await host.ScreenSizeAsync(hit.Id, ct).ConfigureAwait(false);
+        if (!AiUiTree.TryCenter(chosen, w, h, out var nx, out var ny))
+            return new AiToolResult(false, $"Could not read the screen size of #{hit.Num}, so the centre of \"{chosen.Label}\" cannot be computed.", "no screen size");
+
+        var mode = await host.TapAsync(hit.Id, nx, ny, 60, ct).ConfigureAwait(false);
+        var extra = matches.Count > 1 ? $" (chose {Math.Clamp(index, 1, matches.Count)} of {matches.Count} matches)" : "";
+        return new AiToolResult(true,
+            $"Tapped \"{chosen.Label}\" on #{hit.Num} {hit.Name} at {chosen.CenterX},{chosen.CenterY} of {w}×{h}{extra} ({mode}). Run screen_text again to confirm it changed.",
+            $"tapped \"{chosen.Label}\" on #{hit.Num}");
     }
 
     // ---------------- hiệu năng & chẩn đoán ----------------

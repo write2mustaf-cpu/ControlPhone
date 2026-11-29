@@ -1083,6 +1083,18 @@ public sealed class DeviceManager : IDisposable
         p?.Dispose();
     }
 
+    /// <summary>
+    /// Máy rời khỏi danh sách kết nối. Ghi thời điểm để <see cref="Flap"/> phát hiện máy nhấp nháy; khi đã nhấp nháy thì giãn
+    /// thời gian thử lại — nếu không, một sợi cáp hỏng sẽ liên tục dựng lại phiên và làm nghẽn cả lưới.
+    /// </summary>
+    static void GoOffline(PhoneDevice d)
+    {
+        Flap.Note(d.Id, Environment.TickCount64);
+        d.Status = "offline";
+        d.Error = "Mất kết nối";
+        if (Flap.IsFlapping(d.Id, Environment.TickCount64)) d.RestartDelayMs = Math.Max(d.RestartDelayMs, 15_000);
+    }
+
     void StopSessions(PhoneDevice d)
     {
         ClearBoost(d);
