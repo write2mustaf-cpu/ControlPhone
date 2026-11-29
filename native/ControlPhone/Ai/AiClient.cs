@@ -375,13 +375,15 @@ public static class AiClient
                 using var res = await Http.SendAsync(msg, HttpCompletionOption.ResponseContentRead, cts.Token).ConfigureAwait(false);
                 var body = await res.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
                 int code = (int)res.StatusCode;
-                // 429 / 5xx: thử lại 2 lần (nhà cung cấp hay báo quá tải tạm thời)
-                if ((code == 429 || code >= 500) && attempt < 2)
+                // 429 / 5xx / 529: lỗi tạm thời — chờ theo Retry-After nếu nhà cung cấp có báo, không thì chờ tăng dần.
+                if (AiRetry.Transient(code) && attempt < AiRetry.MaxAttempts - 1)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(1200 * (attempt + 1)), ct).ConfigureAwait(false);
+                    var after = AiRetry.ParseRetryAfter(res.Headers.RetryAfter?.ToString());
+                    await Task.Delay(AiRetry.DelayMs(attempt, after, Environment.TickCount), ct).ConfigureAwait(false);
                     continue;
                 }
-                return (code, body, null);
+                // Hết lượt thử: nói rõ đã thử mấy lần, để người dùng không tưởng đây là lỗi tức thời của mình.
+                return (code, body, AiRetry.Transient(code) ? AiRetry.GiveUpNote(attempt + 1, code) : null);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {

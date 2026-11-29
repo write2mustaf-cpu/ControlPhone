@@ -75,7 +75,7 @@ npm run i18n:check                  # key coverage per language
 - New AI features must go through `AiToolHost` (schema + `Sensitive` flag) so the assistant stays auditable.
 - Tool output sent back to the model is truncated (`AiAgent.TruncateForModel`) and declared untrusted in the system
   prompt (rule 11) — keep both when touching the agent loop.
-- `--selfcheck` is the regression suite (442 checks as of 3.31.0): every new pure helper gets a `Check(...)` line, and
+- `--selfcheck` is the regression suite (455 checks as of 3.32.0): every new pure helper gets a `Check(...)` line, and
   CI runs it twice (build output + installed copy from the installer).
 
 ## "The app exits by itself" — read this first
@@ -93,6 +93,16 @@ npm run i18n:check                  # key coverage per language
    through the `ControlPhone.Native.ShowWindow` named event, and says so if nobody answers); an exception thrown while building
    `MainWindow` (dialog + `Shutdown(1)` instead of a headless process); an exception on a background thread
    (`AppDomain.UnhandledException` shows a dialog when `IsTerminating`).
+
+## Retries, DPI and long paths
+`Ai/AiRetry` decides what is worth sending again (`Transient`: 408/425/429/500/502/503/504/529 — not 401/403/404, which only
+cost money), how long to wait (`DelayMs`: honour `Retry-After` from seconds or an HTTP-date, otherwise exponential from
+600 ms, capped at 30 s), and how to say it gave up (`tried 3× · HTTP 503`). `AiClient.SendAsync` uses it; streaming returns
+null on a bad status so the caller falls back to the non-streaming path, which retries.
+`native/ControlPhone/app.manifest` is referenced by the csproj and sets PerMonitorV2 DPI (high-DPI and multi-monitor without
+blur), `longPathAware` (data dirs and APK paths past 260 chars) and the Windows 10/11 `supportedOS` GUID. The installer
+(`packaging/ControlPhone.iss`) already pins `MinVersion=10.0.17763`, `x64compatible`, a stable AppId for upgrades and
+`CloseApplications`.
 
 ## The assistant fails over, and leaves a receipt
 `Ai/AiRouter.Chain(providers, preferredId, now)` orders who to try: selected provider → default → other usable ones (most
