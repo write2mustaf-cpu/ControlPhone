@@ -3,6 +3,46 @@
 All notable changes to ControlPhone. This file lists only work that is actually implemented and testable in this
 repository — no planned features are listed as done.
 
+## 3.32.0 — retry only what is worth retrying, and look sharp on any screen
+
+### Retries that respect the provider
+
+The old loop retried 429/5xx twice after a fixed 1.2/2.4 s and ignored what the provider actually asked for:
+
+```csharp
+if ((code == 429 || code >= 500) && attempt < 2)
+    await Task.Delay(TimeSpan.FromMilliseconds(1200 * (attempt + 1)));
+```
+
+`Ai/AiRetry` now owns the decision, as pure functions:
+
+| Question | Answer |
+|---|---|
+| worth sending again? | 408, 425, 429, 500, 502, 503, 504, **529** (Anthropic "overloaded") |
+| never retried | 400, 401, 403, 404 — a bad request or an expired key only costs money twice |
+| how long? | `Retry-After` in seconds or as an HTTP date, else exponential from 600 ms, capped at 30 s |
+| how many times? | `MaxAttempts` = 3 |
+| what does the user see? | `HTTP 503 (tried 3× · HTTP 503)` instead of a bare, misleading number |
+
+A provider asking to wait an hour gets 30 s: this is an interactive assistant, not a batch job.
+
+### Windows 10/11 sharpness
+
+The app had no application manifest, so WPF fell back to system-DPI scaling: blurry text on a 150 % laptop panel and on mixed
+monitor setups. `native/ControlPhone/app.manifest` now declares:
+
+- `PerMonitorV2` DPI awareness — the window re-lays out when it moves to another monitor;
+- `longPathAware` — data folders and APK paths beyond 260 characters;
+- the Windows 10/11 `supportedOS` GUID and `asInvoker` (no admin prompt).
+
+The installer already required `MinVersion=10.0.17763` (Windows 10 1809), `x64compatible`, a stable AppId so upgrades replace
+the old install, and `CloseApplications` for a clean upgrade.
+
+### Verification
+- Self-check 442 → **455** (13 retry checks).
+- `AiRetry` also ran in a Linux harness: 13/13.
+- The manifest is compiled into every build, so a malformed manifest fails CI rather than a user's first launch.
+
 ## 3.31.0 — the assistant fails over, and leaves a receipt
 
 Two things were missing from the AI layer, and they are the two that matter when a control room runs for hours.

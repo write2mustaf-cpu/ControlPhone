@@ -49,6 +49,7 @@ public static class SelfCheck
             BatchChecks();
             DiagChecks();
             SafeModeChecks();
+            AiRetryChecks();
             AiRouterChecks();
             AiAuditChecks();
             WatchdogChecks();
@@ -731,6 +732,37 @@ public static class SelfCheck
             "a stream that broke before any text still falls back to the plain call");
         Check(new Ai.AiReply { Text = "x", Incomplete = true }.Incomplete && new Ai.AiReply { Text = "x" }.Ok,
             "a complete reply is not marked incomplete");
+    }
+
+    // ---------------- thử lại khi nhà cung cấp AI báo lỗi tạm thời ----------------
+    static void AiRetryChecks()
+    {
+        Check(AiRetry.Transient(429) && AiRetry.Transient(503) && AiRetry.Transient(529),
+            "rate limits, outages and Anthropic's overload code are worth retrying");
+        Check(!AiRetry.Transient(400) && !AiRetry.Transient(401) && !AiRetry.Transient(404),
+            "a bad request or a bad key is not retried (it only costs money)", "400/401/404");
+        Check(AiRetry.MaxAttempts == 3, "a request is sent at most three times");
+
+        // chờ tăng dần rồi dừng ở mức trần
+        var d0 = AiRetry.DelayMs(0);
+        var d1 = AiRetry.DelayMs(1);
+        Check(d1 > d0 && d0 >= AiRetry.BaseDelayMs, "the wait grows between attempts", $"{d0} → {d1} ms");
+        Check(AiRetry.DelayMs(20) <= AiRetry.MaxDelayMs, "the wait is capped", AiRetry.DelayMs(20) + " ms");
+        // Retry-After của nhà cung cấp được tôn trọng, nhưng không chờ vô hạn
+        Check(AiRetry.DelayMs(0, 7) == 7000, "Retry-After is honoured", AiRetry.DelayMs(0, 7) + " ms");
+        Check(AiRetry.DelayMs(0, 900) == AiRetry.MaxDelayMs, "an absurd Retry-After is capped");
+
+        Check(AiRetry.ParseRetryAfter("12") == 12, "Retry-After in seconds");
+        Check(AiRetry.ParseRetryAfter(" 3 ") == 3, "Retry-After is trimmed");
+        Check(AiRetry.ParseRetryAfter("") == null && AiRetry.ParseRetryAfter("soon") == null,
+            "an unreadable Retry-After is ignored, not crashed on");
+        var httpDate = DateTimeOffset.UtcNow.AddSeconds(30).ToString("R");
+        var parsed = AiRetry.ParseRetryAfter(httpDate);
+        Check(parsed is >= 25 and <= 31, "Retry-After as an HTTP date", parsed + " s");
+
+        Check(AiRetry.GiveUpNote(3, 503).Contains("3×") && AiRetry.GiveUpNote(1, 503).Contains("HTTP 503"),
+            "the give-up note says how many times it tried", AiRetry.GiveUpNote(3, 503));
+        Check(AiRetry.GiveUpNote(1, 0) == "", "no note when there is nothing to say");
     }
 
     // ---------------- định tuyến & dự phòng nhà cung cấp AI ----------------
