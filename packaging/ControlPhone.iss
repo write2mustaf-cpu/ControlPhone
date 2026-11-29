@@ -89,11 +89,6 @@ Type: files; Name: "{app}\*.tmp"
 // tại đây, kèm đường dẫn log — không phải một lối tắt bấm vào rồi "không có gì xảy ra".
 // ---------------------------------------------------------------------------------------------------
 
-function IsWin64Arch: Boolean;
-begin
-  Result := IsWin64;
-end;
-
 function InitializeSetup: Boolean;
 begin
   Result := True;
@@ -123,8 +118,7 @@ begin
            mbError, MB_OK);
     Exit;
   end;
-  Version := GetVersionNumbersString(ExePath);
-  if Version = '' then
+  if not GetVersionNumbersString(ExePath, Version) or (Version = '') then
   begin
     MsgBox('ControlPhone.exe was installed but cannot be read. The download may be damaged; install again from the release page.',
            mbError, MB_OK);
