@@ -286,3 +286,12 @@ stream ended early: that is the user's money.
 - Verified with ffmpeg/ffprobe on Linux against the real code (90/60/45/90-jitter/0 cases). B-frames need `ctts`; do not clamp PTS.
 - Assets: Setup 60,582,910 B sha256 `623e16ec…`, zip 84,358,689 B sha256 `f7d79d39…` (435 entries, integrity ok). Scoop bumped (commit 4f2a06c0).
 - Not done: recording is video-only; no physical-phone run; winget-pkgs still blocked on token scope.
+
+## 3.41.0 shipped (PR #45, merge 96d73c3, CI 621 passed, release run 46229503855)
+- `Mp4Writer.Checkpoint()` every 150 frames: append new `moov`, then rename the previous to `free` (never truncate — two real
+  `moov` boxes make ffmpeg read the stale one and silently drop the tail). One chunk per sample (`stsc` 1/1/1, absolute `stco`).
+- `ScreenRecorder.PushConfig` splits to `name (2).mp4` on changed SPS/size; every segment must start on an IDR (`Skipped` counts drops).
+- ffprobe: 180/6.000 s normal; 160 then killed → `.part` = 150/5.000 s; rotation 360×640→640×360 = 45/1.5 s + 60/2.0 s.
+- Assets: Setup 60,588,267 B sha256 `f6c493db…`, zip 84,363,025 B sha256 `27cce5cc…` (435 entries, integrity ok). Scoop `9af090d0`.
+- Open: crash loss bounded by ~5 s; two files on rotation; video-only; still no physical-phone run; winget blocked on token scope.
+
