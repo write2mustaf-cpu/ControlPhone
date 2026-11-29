@@ -20,6 +20,8 @@ public sealed class AiProvider
     public int TimeoutSeconds { get; set; } = 120;
     public bool IsDefault { get; set; }
     public DateTime? LastOk { get; set; }
+    /// <summary>Lúc xảy ra <see cref="LastError"/> — router dùng để xếp nhà cung cấp đang lỗi xuống cuối hàng thử.</summary>
+    public DateTime? LastErrorAt { get; set; }
     public string LastError { get; set; } = "";
     /// <summary>Thống kê sử dụng luỹ kế (chỉ số do nhà cung cấp trả về; 0 nếu nhà cung cấp không báo).</summary>
     public long Requests { get; set; }

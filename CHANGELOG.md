@@ -3,6 +3,50 @@
 All notable changes to ControlPhone. This file lists only work that is actually implemented and testable in this
 repository — no planned features are listed as done.
 
+## 3.31.0 — the assistant fails over, and leaves a receipt
+
+Two things were missing from the AI layer, and they are the two that matter when a control room runs for hours.
+
+### 1. A broken provider no longer stops the work
+
+Before, the first provider's error ended the request: `return` with a red line in the chat. A 401 on an expired key, a 429 at
+lunchtime, or the laptop losing Wi-Fi meant the whole task stopped even when a second configured provider was sitting right
+there.
+
+`Core`-free and testable, `Ai/AiRouter.Chain(providers, preferredId, now)` decides who to try:
+
+| Order | Rule |
+|---|---|
+| 1 | the provider the user picked |
+| 2 | the provider marked default |
+| 3… | other usable providers, most recently successful first |
+| skipped | no base URL, no model, or no key and not a localhost URL |
+| last | providers that failed within `FailureCooldown` (5 min) — behind, not removed |
+| cap | 3 candidates per request |
+
+`AiAgent` walks the chain and keeps the provider that answered for the following rounds, so a conversation cannot flip models
+mid-task. Status lines say `fallback 2/3 → Groq` while it happens, and the switch is recorded in the transcript.
+
+### 2. Every action leaves an audit line
+
+`Ai/AiAudit` writes one JSON line per executed tool — and per provider failure — to `data/ai/audit.jsonl`, rotating to
+`audit.1.jsonl` at 1 MB:
+
+```
+2026-11-28 15:12:04  ok    install_apk            1842 ms  installed on 3 phones
+2026-11-28 15:12:31  FAIL  shell                    612 ms  device offline
+```
+
+`AiAudit.Redact` masks `sk-…`, `AIza…`, `Bearer …`, `api_key=…` and any long base64 run **before** writing, so a key pasted
+into a tool argument never reaches the file; a long line is capped at 600 characters. IO failures are swallowed on purpose —
+an audit log must never break a conversation. The new `read_ai_audit` tool shows the tail to the assistant, and
+`AiAudit.Clear()` deletes both files when the user asks.
+
+### Verification
+- Self-check 415 → **442** (16 router checks, 9 audit checks).
+- Both classes also ran in a Linux harness, **26/26**.
+- No new user-facing strings: the fallback status is a machine token, like `thinking` / `continuing`.
+
 ## 3.30.0 — a frozen tile heals itself
 
 The grid watchdog asked for a keyframe after 2.5 s, woke the decoder after 6 s, and after three attempts gave up:
