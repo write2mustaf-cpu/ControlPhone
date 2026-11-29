@@ -53,6 +53,7 @@ public static class SelfCheck
             FleetChecks();
             LeakChecks();
             RecordChecks();
+            RecorderChecks();
             UiTreeChecks();
             InstallCheckChecks();
             AiTapChecks();
@@ -916,6 +917,89 @@ public static class SelfCheck
         var empty = new MemoryStream();
         var w0 = new Video.Mp4Writer(empty, 10, 10, spsBuf, ppsBuf);
         Check(w0.SampleCount == 0 && w0.Seconds == 0, "an empty recording reports zero, not a divide-by-zero", w0.Seconds.ToString());
+    }
+
+    /// <summary>
+    /// Ghi hình ở mức tệp: mở/đóng thật, xoay màn hình thật, và điểm lưu để bản ghi sống sót khi ứng dụng bị đóng.
+    /// Chạy trên thư mục tạm rồi dọn sạch.
+    /// </summary>
+    static void RecorderChecks()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "cp-reccheck-" + Environment.ProcessId);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            byte[] config = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1E, 0x11, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80];
+            byte[] idr = [0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21];
+            byte[] p = [0, 0, 0, 1, 0x41, 0x9A, 0x33];
+
+            Check(Video.ScreenRecorder.TryStart(Path.Combine(dir, "no-sps.mp4"), [0, 0, 1, 0x65, 0x88], 100, 200) == null,
+                  "a recorder refuses to start without SPS/PPS");
+            Check(Video.ScreenRecorder.TryStart(Path.Combine(dir, "no-size.mp4"), config, 0, 0) == null,
+                  "a recorder refuses to start before the frame size is known");
+
+            var skippedPath = Path.Combine(dir, "skipped.mp4");
+            var skipped = Video.ScreenRecorder.TryStart(skippedPath, config, 320, 640);
+            skipped!.Push(p, false, 0);
+            skipped.Push(p, false, 33_333);
+            Check(skipped.Frames == 0 && skipped.Skipped == 2, "frames before the first IDR are skipped and counted",
+                  $"{skipped.Frames}/{skipped.Skipped}");
+            skipped.Dispose();
+            Check(!File.Exists(skippedPath) && !File.Exists(skippedPath + ".part"),
+                  "a recording with no usable frame leaves no file behind");
+
+            var onePath = Path.Combine(dir, "one.mp4");
+            var one = Video.ScreenRecorder.TryStart(onePath, config, 320, 640)!;
+            for (var i = 0; i < 40; i++) one.Push(i % 20 == 0 ? idr : p, i % 20 == 0, i * 33_333L);
+            one.Dispose();
+            Check(one.Frames == 40 && one.Segments.Count == 1 && File.Exists(onePath) && !File.Exists(onePath + ".part"),
+                  "a finished recording is renamed from .part and keeps every frame", $"{one.Frames} {one.Segments.Count}");
+
+            // đóng tệp sau điểm lưu: moov cuối cùng phải là bản mới nhất, bản cũ bị vô hiệu hoá thành 'free'
+            var cpPath = Path.Combine(dir, "checkpoint.mp4");
+            var cp = Video.ScreenRecorder.TryStart(cpPath, config, 320, 640)!;
+            for (var i = 0; i < Video.ScreenRecorder.CheckpointFrames + 20; i++)
+                cp.Push(i % 20 == 0 ? idr : p, i % 20 == 0, i * 33_333L);
+            cp.Dispose();
+            var cpBytes = File.ReadAllBytes(cpPath);
+            Check(Contains(cpBytes, "free"), "an older moov is neutralised to 'free' after a checkpoint");
+            Check(Count(cpBytes, "moov") == 1, "exactly one authoritative moov remains", Count(cpBytes, "moov").ToString());
+            Check(Contains(cpBytes, "stco") && cp.Frames == Video.ScreenRecorder.CheckpointFrames + 20,
+                  "frames after the checkpoint are still in the file", cp.Frames.ToString());
+
+            // xoay màn hình: SPS mới + kích thước mới → tệp thứ hai, cả hai đều tồn tại
+            var rotPath = Path.Combine(dir, "rotate.mp4");
+            var rot = Video.ScreenRecorder.TryStart(rotPath, config, 320, 640)!;
+            for (var i = 0; i < 20; i++) rot.Push(i % 10 == 0 ? idr : p, i % 10 == 0, i * 33_333L);
+            byte[] config2 = [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1F, 0x33, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80];
+            var rotated = rot.PushConfig(config2, 640, 320);
+            for (var i = 0; i < 20; i++) rot.Push(i % 10 == 0 ? idr : p, i % 10 == 0, (20 + i) * 33_333L);
+            var again = rot.PushConfig(config2, 640, 320);   // cùng cấu hình: không được tách thêm tệp
+            rot.Dispose();
+            var second = Path.Combine(dir, "rotate (2).mp4");
+            Check(rotated, "a resolution change during recording opens a new file");
+            Check(File.Exists(rotPath) && File.Exists(second) && rot.Segments.Count == 2,
+                  "both segments exist and are reported", string.Join(",", rot.Segments.Select(Path.GetFileName)));
+            Check(!again && rot.Segments.Count == 2, "an identical repeated config does not split the file again", again.ToString());
+            Check(!File.Exists(rotPath + ".part") && !File.Exists(second + ".part"), "no .part files are left behind");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    static int Count(byte[] hay, string ascii)
+    {
+        var needle = System.Text.Encoding.ASCII.GetBytes(ascii);
+        var n = 0;
+        for (var i = 0; i + needle.Length <= hay.Length; i++)
+        {
+            var hit = true;
+            for (var k = 0; k < needle.Length; k++) if (hay[i + k] != needle[k]) { hit = false; break; }
+            if (hit) { n++; i += needle.Length - 1; }
+        }
+        return n;
     }
 
     static bool Contains(byte[] hay, string ascii) => Find(hay, ascii) >= 0;

@@ -1168,10 +1168,13 @@ public sealed class DeviceManager : IDisposable
         d.RequestedRecordPath = null;
         rec?.Dispose();
         if (rec != null && d.HqRefs > 0) ReleaseHq(d);
+        d.RecordSegmentsSeen = 0;
         Changed(d);
-        var path = rec?.Path ?? requested;
-        if (path != null) Log?.Invoke($"Đã lưu bản ghi {LabelOf(d)} → {path} ({(rec?.Frames ?? 0)} khung)", false);
-        return rec is { Frames: > 0 } ? path : null;
+        if (rec == null) return null;
+        var files = rec.Segments;
+        if (files.Count == 0) return null;
+        Log?.Invoke($"Đã lưu bản ghi {LabelOf(d)} → {string.Join(", ", files)} ({rec.Frames} khung)", false);
+        return files[0];
     }
 
     public static string RecordingsDir() => Path.Combine(Store.DataDir, "recordings");
@@ -1188,9 +1191,26 @@ public sealed class DeviceManager : IDisposable
     void FeedRecorder(PhoneDevice d, ScrcpySession sess, bool isConfig, bool isKey, byte[] data)
     {
         if (d.RequestedRecordPath == null) return;
-        if (isConfig) { d.RecordConfig = data; return; }       // SPS/PPS → avcC, không phải một khung
+        if (isConfig)
+        {
+            d.RecordConfig = data;                              // SPS/PPS → avcC, không phải một khung
+            d.Recorder ??= Video.ScreenRecorder.TryStart(d.RequestedRecordPath, data, sess.Width, sess.Height);
+            if (d.Recorder != null) d.Recorder.PushConfig(data, sess.Width, sess.Height);   // xoay/đổi cỡ → tệp mới
+            if (d.Recorder != null) Rotated(d);
+            return;
+        }
         d.Recorder ??= Video.ScreenRecorder.TryStart(d.RequestedRecordPath, d.RecordConfig ?? [], sess.Width, sess.Height);
         d.Recorder?.Push(data, isKey, sess.LastPtsUs);
+    }
+
+    /// <summary>Ghi nhận số tệp hiện có — để giao diện biết bản ghi đã tách khi màn hình xoay.</summary>
+    void Rotated(PhoneDevice d)
+    {
+        if (d.Recorder is { Segments.Count: > 0 } rec && rec.Segments.Count != d.RecordSegmentsSeen)
+        {
+            d.RecordSegmentsSeen = rec.Segments.Count;
+            Log?.Invoke($"{LabelOf(d)}: đổi độ phân giải giữa lúc ghi → đã lưu phần {rec.Segments.Count} ({rec.Segments[^1]})", false);
+        }
     }
 
     public void AcquireHq(PhoneDevice d)

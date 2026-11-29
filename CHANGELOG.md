@@ -3,6 +3,54 @@
 All notable changes to ControlPhone. This file lists only work that is actually implemented and testable in this
 repository — no planned features are listed as done.
 
+## 3.41.0 — a recording that survives the app dying, and rotation
+
+3.40.0 wrote a valid MP4 only if you pressed stop. Two real situations broke that promise, and testing found both.
+
+### The file was unreadable if the app died
+`moov` was written once, at the end. Kill the app mid-recording — or a crash, or Windows update restarting it — and what you had
+was an `.mp4`-shaped pile of bytes with no index: unplayable, unrecoverable.
+
+Now the recorder writes a checkpoint (a fresh `moov`) every `CheckpointFrames` = 150 frames ≈ 5 s. The window of loss is at most
+one checkpoint instead of the whole file. Details that made this actually work:
+
+- **Moov cannot be rewritten in place**, because samples continue *after* it. So the new `moov` is appended at the end and the
+  previous one is renamed to `free` (readers skip it). The rename happens *after* the new moov is complete, so a crash during the
+  write still leaves the previous, valid index in place.
+- **One chunk per sample** (`stsc` = 1/1/1, `stco` with one absolute offset per frame): after a checkpoint the frames are spread
+  across several `mdat` boxes, so a single-chunk table is no longer representable.
+- Cost: ~2 KB of index per 5 s of video (~1.4 MB per hour), and a `moov` rewrite of a few milliseconds.
+
+The first attempt at this was **wrong and the test caught it**: I truncated the old `moov` and rewrote it, which left the earlier
+`mdat` data intact but produced *two* `moov` boxes — ffmpeg reads the first, so a 180-frame recording reported 150 and the last
+5 seconds were invisible. That is why the current design neuters instead of truncating.
+
+### Rotation corrupted the track
+The phone's encoder restarts on rotation and starts sending a new resolution. Those frames landed in a track that still declared
+the old size: players would show a torn or scaled picture. Worse, the frames right after the switch are P-frames referencing
+pictures from before it.
+
+Now a changed SPS or size closes the current file and opens `name (2).mp4`, and **every segment must start on an IDR** — the
+undecodable P-frames in between are dropped and counted in `Skipped`.
+
+### Verified — ffprobe, real files
+| Case | Result |
+|---|---|
+| 180 frames, checkpoints at 150, closed normally | 180 frames · 6.000000 s |
+| 160 frames, then **killed without close** | the `.part` alone reads as **150 frames · 5.000000 s** |
+| rotation at frame 45: 360×640 → 640×360 | `ro.mp4` 360×640 45 frames 1.5 s · `ro (2).mp4` 640×360 60 frames 2.0 s, both decode with no warnings |
+| unchanged config pushed twice | no extra file |
+
+### Verification — self-check 609 → 621
+12 new file-level checks: refuses to start without SPS/PPS or a known size; pre-IDR frames skipped and counted; no file when
+nothing usable; `.part` → `.mp4` rename; old `moov` becomes `free`; exactly one authoritative `moov`; post-checkpoint frames kept;
+rotation opens a second file; both segments reported; identical config does not split again; no `.part` left behind.
+
+### Limits
+- Loss on a crash is bounded by one checkpoint (≈5 s of video), not zero. Making it zero means fragmented MP4 with `moof` boxes.
+- A rotation splits the recording into two files; nothing stitches them back together.
+- Still video-only, still verified on Linux against the real code rather than on a phone.
+
 ## 3.40.0 — screen recording, with no new DLL and no ffmpeg.exe
 
 The app could mirror a phone but not keep the video. Recording needed a muxer, and the package ships only `avcodec`/`avutil`

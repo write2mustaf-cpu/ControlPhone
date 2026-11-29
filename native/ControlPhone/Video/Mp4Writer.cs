@@ -17,8 +17,9 @@ public sealed class Mp4Writer
     readonly Stream stream;
     readonly byte[] sps, pps;
     readonly int width, height;
-    readonly List<(uint Pts, int Size, bool Key)> samples = [];
-    readonly long mdatStart;
+    readonly List<(uint Pts, int Size, bool Key, long Offset)> samples = [];
+    long mdatStart;      // bắt đầu hộp mdat đang mở (0 = chưa mở)
+    long lastMoovAt = -1;   // vị trí moov gần nhất (để vô hiệu hoá nó ở lần ghi sau)
     bool closed;
 
     public Mp4Writer(Stream stream, int width, int height, byte[] sps, byte[] pps)
@@ -29,10 +30,15 @@ public sealed class Mp4Writer
         this.sps = sps;
         this.pps = pps;
         WriteFtyp();
+        OpenMdat();
+    }
+
+    void OpenMdat()
+    {
         mdatStart = stream.Position;
         WriteU32(stream, 1);            // size = 1 → dùng largesize 64-bit, không giới hạn 4 GB
         WriteAscii(stream, "mdat");
-        WriteU64(stream, 0);            // vá lại khi dừng
+        WriteU64(stream, 0);            // vá lại khi đóng hộp
     }
 
     /// <summary>Số khung đã ghi.</summary>
@@ -48,8 +54,52 @@ public sealed class Mp4Writer
     public void AddSample(ReadOnlySpan<byte> avcc, uint pts, bool key)
     {
         if (closed || avcc.Length == 0) return;
+        if (mdatStart == 0) OpenMdat();      // sau mỗi điểm lưu, khung mới mở hộp mdat mới
+        var offset = stream.Position;
         stream.Write(avcc);
-        samples.Add((pts, avcc.Length, key));
+        samples.Add((pts, avcc.Length, key, offset));
+    }
+
+    /// <summary>
+    /// Ghi moov ngay bây giờ để tệp đọc được **trong khi vẫn đang ghi** — nếu ứng dụng bị đóng đột ngột, phần đã ghi tới
+    /// điểm lưu cuối vẫn phát được thay vì mất trắng. Gọi định kỳ vài giây một lần; chi phí là kích thước moov.
+    /// </summary>
+    public void Checkpoint()
+    {
+        if (closed || samples.Count == 0) return;
+        CloseMdat();
+        WriteMoovAtEnd();
+        mdatStart = 0;                       // moov chen vào giữa → khung kế tiếp mở mdat mới
+    }
+
+    /// <summary>
+    /// Ghi moov mới ở cuối tệp rồi mới vô hiệu hoá moov trước (đổi loại hộp thành "free", trình phát bỏ qua).
+    /// Thứ tự này là cố ý: nếu ứng dụng chết đúng lúc đang ghi moov, tệp vẫn còn moov cũ nguyên vẹn nên vẫn phát được —
+    /// chỉ chậm hơn một nhịp. Không thể ghi đè tại chỗ vì sau moov còn dữ liệu khung cần giữ.
+    /// </summary>
+    void WriteMoovAtEnd()
+    {
+        var at = stream.Position;
+        WriteMoov();
+        var end = stream.Position;
+        if (lastMoovAt >= 0)
+        {
+            stream.Position = lastMoovAt + 4;      // 'moov' → 'free', kích thước giữ nguyên
+            WriteAscii(stream, "free");
+        }
+        lastMoovAt = at;
+        stream.Position = end;
+        stream.Flush();
+    }
+
+    void CloseMdat()
+    {
+        if (mdatStart == 0) return;
+        var end = stream.Position;
+        stream.Position = mdatStart + 8;
+        WriteU64(stream, (ulong)(end - mdatStart));
+        stream.Position = end;
+        mdatStart = 0;
     }
 
     /// <summary>Vá kích thước mdat rồi ghi moov. Gọi đúng một lần; gọi lại không làm gì.</summary>
@@ -57,12 +107,8 @@ public sealed class Mp4Writer
     {
         if (closed) return;
         closed = true;
-        var end = stream.Position;
-        stream.Position = mdatStart + 8;
-        WriteU64(stream, (ulong)(end - mdatStart));
-        stream.Position = end;
-        WriteMoov();
-        stream.Flush();
+        CloseMdat();
+        WriteMoovAtEnd();
     }
 
     // ------------------------------------------------------------------ moov
@@ -224,8 +270,8 @@ public sealed class Mp4Writer
     byte[] Stsc()
     {
         var b = new List<byte> { 0, 0, 0, 0 };
-        U32(b, 1);                                             // một chunk chứa mọi mẫu
-        U32(b, 1); U32(b, (uint)Math.Max(1, samples.Count)); U32(b, 1);
+        U32(b, 1);                                             // mỗi mẫu là một chunk
+        U32(b, 1); U32(b, 1); U32(b, 1);
         return b.ToArray();
     }
 
@@ -238,11 +284,15 @@ public sealed class Mp4Writer
         return b.ToArray();
     }
 
+    /// <summary>
+    /// Bảng vị trí: một dòng cho mỗi mẫu. Cần như vậy vì sau mỗi điểm lưu, các khung nằm rải ở nhiều hộp mdat
+    /// (moov được chèn vào giữa), nên không thể dùng một chunk duy nhất.
+    /// </summary>
     byte[] Stco()
     {
         var b = new List<byte> { 0, 0, 0, 0 };
-        U32(b, 1);
-        U32(b, (uint)(mdatStart + 16));                        // sau header mdat 16 byte
+        U32(b, (uint)samples.Count);
+        foreach (var s in samples) U32(b, (uint)s.Offset);
         return b.ToArray();
     }
 
