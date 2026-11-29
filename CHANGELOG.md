@@ -42,7 +42,7 @@ The one bug the tests caught: the first version pointed `trun`'s `data_offset` a
 16-byte largesize form. Every NAL was parsed 8 bytes off, and ffmpeg reported thousands of "Invalid NAL unit size". Fixed to
 `moof + 16`; the frames then read back exactly.
 
-### Self-check 621 → 623
+### Self-check 621 → 626
 `RecorderChecks` now asserts the file is fragmented (`moof` present), that exactly one `moov` exists, that no stale index box
 remains, that there is one fragment per 30 frames, and that each fragment carries `tfdt` and `trun`.
 
