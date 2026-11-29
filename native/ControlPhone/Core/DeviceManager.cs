@@ -861,6 +861,7 @@ public sealed class DeviceManager : IDisposable
         {
             if (isConfig || (d.Visible && PhoneDevice.Live)) dec.Feed(isConfig, isKey, data);
             else dec.Resume();
+            FeedRecorder(d, sess, isConfig, isKey, data);
         };
         sess.SizeChanged += (w, h) => ui.BeginInvoke(() => { d.VideoW = w; d.VideoH = h; Changed(d); });
         sess.ClipboardReceived += t => ui.BeginInvoke(() => Clipboard?.Invoke(d, t));
@@ -1039,7 +1040,11 @@ public sealed class DeviceManager : IDisposable
         }
         var dec = d.HqDecoder;
         dec.Resume();
-        sess.Packet += dec.Feed;
+        sess.Packet += (isConfig, isKey, data) =>
+        {
+            dec.Feed(isConfig, isKey, data);
+            FeedRecorder(d, sess, isConfig, isKey, data);
+        };
         sess.ClipboardReceived += t => ui.BeginInvoke(() => Clipboard?.Invoke(d, t));
         sess.Ended += reason => ui.BeginInvoke(() =>
         {
@@ -1131,6 +1136,62 @@ public sealed class DeviceManager : IDisposable
     }
 
     public void RestartAll() { foreach (var d in byId.Values.Where(x => !x.Pending && x.ActiveAddr != null).ToList()) RestartSessions(d); }
+
+    // ---------- ghi hình ----------
+    /// <summary>
+    /// Bắt đầu ghi một máy ra MP4. Lấy một tham chiếu luồng nét để bản ghi có đủ độ phân giải của máy (không phải bản
+    /// thu nhỏ của lưới); máy nào chưa mở được luồng nét thì ghi tạm bằng luồng lưới — vẫn có tệp, nhưng nhỏ hơn.
+    /// Trả về đường dẫn tệp, hoặc null khi máy chưa sẵn sàng / đang ghi rồi.
+    /// </summary>
+    public string? StartRecording(PhoneDevice d)
+    {
+        if (d.Pending || d.ActiveAddr == null || stopping) return null;
+        if (d.Recorder != null) return null;
+        var dir = RecordingsDir();
+        Directory.CreateDirectory(dir);
+        var name = $"#{d.Num}-{SafeName(d.DisplayName)}-{DateTime.Now:yyyyMMdd-HHmmss}.mp4";
+        var path = Path.Combine(dir, name);
+        if (d.Hq == null && d.HqRefs == 0) AcquireHq(d);      // lấy luồng nét (đủ độ phân giải)
+        // Đánh dấu "đang ghi" TRƯỚC khi có khung đầu: gói cấu hình/khoá đầu tiên sẽ tạo tệp.
+        d.RequestedRecordPath = path;
+        Changed(d);
+        Log?.Invoke($"Bắt đầu ghi {LabelOf(d)} → {path}", false);
+        return path;
+    }
+
+    /// <summary>Dừng ghi: hoàn tất moov, đổi .part thành .mp4, trả lại luồng nét cho lưới.</summary>
+    public string? StopRecording(PhoneDevice d)
+    {
+        var rec = d.Recorder;
+        var requested = d.RequestedRecordPath;
+        d.Recorder = null;
+        d.RequestedRecordPath = null;
+        rec?.Dispose();
+        if (rec != null && d.HqRefs > 0) ReleaseHq(d);
+        Changed(d);
+        var path = rec?.Path ?? requested;
+        if (path != null) Log?.Invoke($"Đã lưu bản ghi {LabelOf(d)} → {path} ({(rec?.Frames ?? 0)} khung)", false);
+        return rec is { Frames: > 0 } ? path : null;
+    }
+
+    public static string RecordingsDir() => Path.Combine(Store.DataDir, "recordings");
+
+    static string SafeName(string name)
+    {
+        var bad = Path.GetInvalidFileNameChars();
+        var clean = new string(name.Select(c => bad.Contains(c) ? '_' : c).ToArray()).Trim();
+        if (clean.Length > 40) clean = clean[..40];
+        return clean == "" ? "phone" : clean;
+    }
+
+    /// <summary>Đưa gói vào bản ghi (chạy trên luồng video, không chạm giao diện).</summary>
+    void FeedRecorder(PhoneDevice d, ScrcpySession sess, bool isConfig, bool isKey, byte[] data)
+    {
+        if (d.RequestedRecordPath == null) return;
+        if (isConfig) { d.RecordConfig = data; return; }       // SPS/PPS → avcC, không phải một khung
+        d.Recorder ??= Video.ScreenRecorder.TryStart(d.RequestedRecordPath, d.RecordConfig ?? [], sess.Width, sess.Height);
+        d.Recorder?.Push(data, isKey, sess.LastPtsUs);
+    }
 
     public void AcquireHq(PhoneDevice d)
     {

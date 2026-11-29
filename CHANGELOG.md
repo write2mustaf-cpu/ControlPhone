@@ -3,6 +3,52 @@
 All notable changes to ControlPhone. This file lists only work that is actually implemented and testable in this
 repository — no planned features are listed as done.
 
+## 3.40.0 — screen recording, with no new DLL and no ffmpeg.exe
+
+The app could mirror a phone but not keep the video. Recording needed a muxer, and the package ships only `avcodec`/`avutil`
+(decoding); adding `avformat` would have meant another 8 MB DLL, ABI-fragile struct layout, and a licence question. So the MP4
+is written in managed code: `Video/Mp4Writer.cs` plus `Video/Avcc.cs`.
+
+### What it does
+- **Full resolution, not the grid thumbnail.** Starting a recording takes an HQ reference, so the file matches the phone's own
+  encoder output rather than the downscaled grid stream. If HQ cannot open, it records the grid stream instead of failing.
+- **Starts on a keyframe.** Packets before the first IDR are dropped and counted; parameter sets go into `avcC`, not into samples.
+- **Annex B → AVCC** conversion (3- and 4-byte start codes, zero padding trimmed, SPS/PPS skipped) so the samples are what MP4 wants.
+- **`ctts` for B-frames.** Encoding order and display order differ; the composition offsets are written when they differ, so
+  B-frame streams play in the right order instead of being silently mangled.
+- **Streamed, not buffered.** Frames are written into `mdat` as they arrive (64-bit size, so no 4 GB cap); `moov` is built on stop.
+  A 30-minute recording costs no extra RAM.
+- **No half-written files.** Data goes to `.part` and is renamed on stop. A recording that never got a frame leaves nothing behind.
+
+### How it was verified — synthetic stream, real muxer, ffprobe
+Reference H.264 was generated with ffmpeg (libx264, 3 s, 30 fps, 360×640), split into 90 access-unit packets exactly as scrcpy
+sends them, then pushed through the real `ScreenRecorder`:
+
+| Case | ffprobe result |
+|---|---|
+| B-frame stream, 90 packets | 90 frames · 360×640 · 30/1 · **3.000000 s** |
+| Baseline, no B-frames, 60 packets | 60 frames · Constrained Baseline · 2.000000 s |
+| Stopped early at 45 packets | 45 frames · 1.500000 s |
+| PTS jitter ±3 ms | 90 frames · 2.997 s (average rate 30.03) |
+| Zero frames | no file at all |
+
+The B-frame case first failed: my own clamping of non-monotonic timestamps destroyed presentation order and ffprobe showed
+`has_b_frames=2` with wrong ordering. That is what led to `ctts`. A control MP4 written by ffmpeg from the same source reports
+87 frames, i.e. the muxer reads scrcpy's per-packet timestamps more faithfully than remuxing raw Annex B.
+
+### Verification — self-check 589 → 609
+
+20 new checks: SPS/PPS extraction, length prefixes, keyframe flags, zero padding, "no start code → no sample", box order
+(`ftyp`→`mdat`), presence of `moov/mvhd/trak/tkhd/mdia/minf`, sample table (`stsd/avcC/avc1/stts/stsz/stco`), `avcC` profile and
+lengthSizeMinusOne, `ctts` only when needed, single-frame file, and an empty writer reporting zero instead of dividing by zero.
+
+### Limits, stated plainly
+- No audio: the app does not stream audio at all, so a recording is video-only.
+- Rotating the phone mid-recording does not resize the track; the encoder restarts and frames keep the original dimensions.
+- The file is readable only after stopping (moov is written last). "Play while recording" would need fragmented MP4.
+- Verified on Linux with ffmpeg 7.1.5 against the real code, not on a physical phone. The packaging CI builds and mounts the
+  installer, but no test rack ran.
+
 ## 3.39.0 — the leak every removed phone left behind
 
 Two memory defects found by reading the code, not by guessing. No AI changes; that area is frozen.

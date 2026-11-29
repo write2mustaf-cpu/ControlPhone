@@ -52,6 +52,7 @@ public static class SelfCheck
             FlapChecks();
             FleetChecks();
             LeakChecks();
+            RecordChecks();
             UiTreeChecks();
             InstallCheckChecks();
             AiTapChecks();
@@ -829,6 +830,108 @@ public static class SelfCheck
     /// <summary>Mẫu hình ảnh dùng chung + tệp CSV kê khai thiết bị.</summary>
 
     /// <summary>Rò rỉ bộ nhớ native khi máy rời danh sách + trần kích thước khung.</summary>
+    /// <summary>Ghi hình: đổi Annex B → AVCC, tách SPS/PPS, và cấu trúc tệp MP4.</summary>
+    static void RecordChecks()
+    {
+        // h264 giả: [SPS][PPS][IDR][P] với start code 4 và 3 byte xen kẽ
+        byte[] Stream() =>
+        [
+            0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1E, 0x11,
+            0, 0, 1, 0x68, 0xCE, 0x3C, 0x80,
+            0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x21,
+            0, 0, 0, 1, 0x41, 0x9A, 0x02, 0x33,
+        ];
+
+        var (sps, pps) = Video.Avcc.ParameterSets(Stream());
+        Check(sps != null && sps.Length == 5 && sps[0] == 0x67, "SPS is extracted with its header byte", sps?.Length.ToString() ?? "null");
+        Check(pps != null && pps.Length == 4 && pps[0] == 0x68, "PPS is extracted with its header byte", pps?.Length.ToString() ?? "null");
+
+        var sink = new List<byte>();
+        var nals = Video.Avcc.Convert(Stream(), sink, out var key);
+        Check(nals == 2 && key, "parameter sets are not samples, and the IDR marks a keyframe", $"{nals} {key}");
+        Check(sink.Count == 4 + 5 + 4 + 4, "each NAL is length-prefixed with 4 bytes", sink.Count.ToString());
+        Check(sink[3] == 5 && sink[4] == 0x65, "the length prefix counts the NAL body only", $"{sink[3]} {sink[4]:X}");
+        Check(sink[12] == 4 && sink[13] == 0x41, "the second sample starts with a 4-byte prefix", $"{sink[12]} {sink[13]:X}");
+
+        var noKey = new List<byte>();
+        Video.Avcc.Convert([0, 0, 1, 0x41, 0x01, 0x02], noKey, out var notKey);
+        Check(!notKey && noKey.Count == 4 + 3, "a P-frame is not a keyframe but is still converted");
+
+        var nothing = new List<byte>();
+        Check(Video.Avcc.Convert([1, 2, 3, 4], nothing, out _) == 0 && nothing.Count == 0,
+              "bytes without a start code produce no sample (nothing crashes)");
+
+        var trailing = new List<byte>();
+        Video.Avcc.Convert([0, 0, 1, 0x41, 0xAB, 0x00, 0x00, 0, 0, 0, 1, 0x41, 0xCD], trailing, out _);
+        Check(trailing[3] == 2, "zero padding before the next start code is not part of the NAL", trailing[3].ToString());
+
+        // ---- tệp MP4 ----
+        byte[] spsBuf = [0x67, 0x42, 0xC0, 0x1E, 0x11], ppsBuf = [0x68, 0xCE, 0x3C, 0x80];
+        var ms = new MemoryStream();
+        var w = new Video.Mp4Writer(ms, 1080, 2400, spsBuf, ppsBuf);
+        var sample = new byte[] { 0, 0, 0, 2, 0x65, 0x88 };
+        w.AddSample(sample, 0, true);
+        w.AddSample(sample, 3000, false);
+        w.AddSample(sample, 6000, false);
+        Check(w.SampleCount == 3, "three frames are counted");
+        Check(Math.Abs(w.Seconds - 0.1) < 0.001, "duration follows the frame spacing (3 × 1/30 s)", w.Seconds.ToString("F3"));
+        w.Close();
+        w.Close();   // gọi hai lần không được hỏng tệp
+        var bytes = ms.ToArray();
+
+        string Ascii(int at) => System.Text.Encoding.ASCII.GetString(bytes, at, 4);
+        var top = new List<string>();
+        for (var at = 0; at + 8 <= bytes.Length;)
+        {
+            var size = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(at));
+            var type = Ascii(at + 4);
+            top.Add(type);
+            if (type == "mdat") break;                       // largesize → dừng ở đây
+            if (size <= 0) break;
+            at += size;
+        }
+        Check(top.Count == 2 && top[0] == "ftyp" && top[1] == "mdat", "the file starts with ftyp then mdat", string.Join(",", top));
+        Check(Contains(bytes, "moov") && Contains(bytes, "mvhd") && Contains(bytes, "trak") && Contains(bytes, "tkhd") &&
+              Contains(bytes, "mdia") && Contains(bytes, "minf"), "the moov and its boxes are present");
+        Check(Contains(bytes, "stsd") && Contains(bytes, "avcC") && Contains(bytes, "stts") && Contains(bytes, "stsz") &&
+              Contains(bytes, "stco") && Contains(bytes, "avc1"), "the sample table and the avcC description are present");
+        Check(Contains(bytes, "avcC") && Find(bytes, "avcC") + 4 + 4 < bytes.Length, "avcC is written inside avc1");
+        var avcCAt = Find(bytes, "avcC") + 4;
+        Check(bytes[avcCAt] == 1 && bytes[avcCAt + 1] == 0x42 && bytes[avcCAt + 4] == 0xFF && bytes[avcCAt + 5] == 0xE1,
+              "avcC carries profile/level and one SPS", $"{bytes[avcCAt]:X}{bytes[avcCAt + 1]:X}");
+        Check(Contains(bytes, "ctts") == false, "a stream without B-frames needs no ctts");
+
+        var withB = new MemoryStream();
+        var wb = new Video.Mp4Writer(withB, 720, 1280, spsBuf, ppsBuf);
+        foreach (var pts in new uint[] { 0, 3000, 9000, 6000 }) wb.AddSample(sample, pts, pts == 0);
+        wb.Close();
+        Check(Contains(withB.ToArray(), "ctts"), "frames out of display order get a ctts box");
+
+        var one = new MemoryStream();
+        var w1 = new Video.Mp4Writer(one, 100, 200, spsBuf, ppsBuf);
+        w1.AddSample(sample, 0, true);
+        w1.Close();
+        Check(w1.SampleCount == 1 && one.Length > 100, "a single-frame recording still produces a valid file");
+
+        var empty = new MemoryStream();
+        var w0 = new Video.Mp4Writer(empty, 10, 10, spsBuf, ppsBuf);
+        Check(w0.SampleCount == 0 && w0.Seconds == 0, "an empty recording reports zero, not a divide-by-zero", w0.Seconds.ToString());
+    }
+
+    static bool Contains(byte[] hay, string ascii) => Find(hay, ascii) >= 0;
+
+    static int Find(byte[] hay, string ascii)
+    {
+        var needle = System.Text.Encoding.ASCII.GetBytes(ascii);
+        for (var i = 0; i + needle.Length <= hay.Length; i++)
+        {
+            var hit = true;
+            for (var k = 0; k < needle.Length; k++) if (hay[i + k] != needle[k]) { hit = false; break; }
+            if (hit) return i;
+        }
+        return -1;
+    }
+
     static void LeakChecks()
     {
         // ---- MediaRelease: giải phóng hết, không để một mục hỏng chặn các mục khác ----

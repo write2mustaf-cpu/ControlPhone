@@ -187,8 +187,23 @@ public sealed class PhoneDevice : INotifyPropertyChanged
     /// Trả mọi tài nguyên native của máy này (phiên trước bộ giải mã, vì phiên đang bơm khung vào bộ giải mã) rồi quên
     /// chúng. Gọi lại lần hai trả 0 — nhờ vậy gọi được cả khi gỡ máy lẫn khi thoát app mà không sợ đóng hai lần.
     /// </summary>
+    /// <summary>Đường dẫn đã yêu cầu ghi; khác null nghĩa là "đang chờ khung khoá đầu tiên".</summary>
+    internal string? RequestedRecordPath;
+
+    /// <summary>Gói cấu hình (SPS/PPS) gần nhất — cần để mở tệp MP4.</summary>
+    internal byte[]? RecordConfig;
+
+    /// <summary>Tệp ghi hình đang chạy (null = không ghi). Chỉ luồng video chạm vào.</summary>
+    internal Video.ScreenRecorder? Recorder;
+
+    /// <summary>Đường dẫn tệp ghi hình đang chạy — để giao diện biết máy nào đang ghi.</summary>
+    public string? RecordingPath => Recorder != null ? Recorder.Path : null;
+
+    public bool IsRecording => Recorder != null || RequestedRecordPath != null;
+
     internal int ReleaseMedia()
     {
+        if (Recorder != null) { Recorder.Dispose(); Recorder = null; }
         var n = MediaRelease.All(Thumb, Hq, PrevThumb, Boost, Recovery, ThumbDecoder, HqDecoder, BoostDecoder);
         Thumb = Hq = PrevThumb = Boost = null;
         ThumbDecoder = HqDecoder = BoostDecoder = null;
