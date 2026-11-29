@@ -75,7 +75,7 @@ npm run i18n:check                  # key coverage per language
 - New AI features must go through `AiToolHost` (schema + `Sensitive` flag) so the assistant stays auditable.
 - Tool output sent back to the model is truncated (`AiAgent.TruncateForModel`) and declared untrusted in the system
   prompt (rule 11) — keep both when touching the agent loop.
-- `--selfcheck` is the regression suite (494 checks as of 3.35.0): every new pure helper gets a `Check(...)` line, and
+- `--selfcheck` is the regression suite (523 checks as of 3.36.0): every new pure helper gets a `Check(...)` line, and
   CI runs it twice (build output + installed copy from the installer).
 
 ## "The app exits by itself" — read this first
@@ -104,6 +104,17 @@ in all three protocols — and drops them with an explicit note when the model h
 `AiClient` body builders emit `image_url` data URLs (OpenAI), `image` base64 blocks (Anthropic) and `inline_data` (Gemini) only
 when a message carries images; text-only turns keep the old plain-string shape. `AiMessage.Images` is `[JsonIgnore]`, so chats on
 disk never grow by megabytes of base64.
+
+## Words beat pixels when you need exactness
+`Ai/AiUiTree` parses `uiautomator dump` XML into `Node(Text, Desc, Id, Cls, Clickable, bounds)`: zero-size nodes and the full-screen
+root frame are dropped, an **empty EditText becomes "(input field)"** (the model must know where typing is possible), and the list
+is sorted top-then-left. `Find` tries exact text/desc, then partial, and `Rank` puts clickable and smaller nodes first — it returns
+**all** candidates so the caller can refuse ambiguity instead of picking one. `Parse` survives a dump cut mid-write by closing the
+root element, and garbage returns an empty list rather than throwing.
+Tools: `screen_text` (sensitive — it is screen content) lists the tree compactly with `★` for tapables and screen-pixel centres;
+`tap_text` finds a control by label or resource id, refuses when several share the label (lists them, wants `index`), maps the
+centre through `AiUiTree.TryCenter` → `AiVision.TryNormalize` → `IAiHost.TapAsync`. Use it before `look`: it needs no vision model
+and cannot be fooled by DPI or language.
 
 ## The installer must never fail silently
 `Core/InstallCheck` verifies a copy of the program: `Required` files (`ControlPhone.exe`, `ControlPhone.dll`, `lang/en.js`,

@@ -348,6 +348,36 @@ public partial class MainWindow : IAiHost
         return $"swiped over ADB from {ax},{ay} to {bx},{by}";
     }
 
+    /// <summary>Kích thước màn hình thật của máy (dùng cho việc bấm theo phần tử, không phải theo ảnh).</summary>
+    async Task<(int W, int H)> IAiHost.ScreenSizeAsync(string id, CancellationToken ct)
+    {
+        var addr = AdbAddress(id);
+        if (addr == null) return (0, 0);
+        return await ScreenSizeAsync(addr, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Cây giao diện hiện tại qua uiautomator. Ghi ra tệp tạm rồi đọc lại vì <c>uiautomator dump</c> in thông báo, không in XML.
+    /// Dọn tệp sau mỗi lần đọc để không để rác trên máy người dùng.
+    /// </summary>
+    async Task<string?> IAiHost.UiDumpAsync(string id, CancellationToken ct)
+    {
+        var addr = AdbAddress(id);
+        if (addr == null) return null;
+        const string path = "/sdcard/cp-ui-dump.xml";
+        try
+        {
+            var dump = await AdbClient.ShellAsync(addr, $"uiautomator dump {path}", 20000, ct).ConfigureAwait(false);
+            if (dump != null && dump.Contains("ERROR", StringComparison.OrdinalIgnoreCase) && !dump.Contains("dumped to", StringComparison.OrdinalIgnoreCase))
+                return null;
+            var xml = await AdbClient.ShellAsync(addr, $"cat {path}", 20000, ct).ConfigureAwait(false);
+            return string.IsNullOrWhiteSpace(xml) ? null : xml;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { return null; }
+        finally { try { await AdbClient.ShellAsync(addr, $"rm -f {path}", 5000).ConfigureAwait(false); } catch { } }
+    }
+
     void IAiHost.OpenViewer(string id) => OnUiDo(() => OpenViewer(id));
 
     public void OpenSupport() => OnUiDo(DlgSupport);

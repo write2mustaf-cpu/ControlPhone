@@ -49,6 +49,7 @@ public static class SelfCheck
             BatchChecks();
             DiagChecks();
             SafeModeChecks();
+            UiTreeChecks();
             InstallCheckChecks();
             AiTapChecks();
             AiVisionChecks();
@@ -349,6 +350,8 @@ public static class SelfCheck
             LastTouch = $"swipe {id} {x1:0.0000},{y1:0.0000}->{x2:0.0000},{y2:0.0000} {ms}ms";
             return Task.FromResult("swiped over the fake stream");
         }
+        public Task<(int W, int H)> ScreenSizeAsync(string id, CancellationToken ct) => Task.FromResult((1080, 2400));
+        public Task<string?> UiDumpAsync(string id, CancellationToken ct) => Task.FromResult<string?>(null);
         public void OpenViewer(string id) { }
         public void OpenSupport() { }
         public void OpenAiSettings() { }
@@ -818,6 +821,90 @@ public static class SelfCheck
         return ms.ToArray();
     }
 
+    // ---------------- đọc giao diện bằng chữ, bấm theo tên nút ----------------
+    static void UiTreeChecks()
+    {
+        const string Xml = """
+            <hierarchy rotation="0">
+              <node text="" resource-id="android:id/content" class="android.widget.FrameLayout" clickable="false" bounds="[0,0][1080,2400]">
+                <node text="Delete all data?" class="android.widget.TextView" clickable="false" bounds="[100,600][980,700]" />
+                <node text="OK" class="android.widget.Button" clickable="true" bounds="[100,1800][500,1900]" />
+                <node text="OK" class="android.widget.Button" clickable="true" bounds="[580,1800][980,1900]" />
+                <node text="Cancel" class="android.widget.Button" clickable="true" bounds="[100,2000][500,2100]" />
+                <node text="" content-desc="Search" resource-id="com.android.settings:id/search" class="android.widget.ImageButton" clickable="true" bounds="[900,100][1060,260]" />
+                <node text="" class="android.widget.EditText" clickable="true" bounds="[100,300][980,420]" />
+                <node text="hidden" class="android.widget.TextView" clickable="false" bounds="[0,0][0,0]" />
+              </node>
+            </hierarchy>
+            """;
+        var nodes = AiUiTree.Parse(Xml);
+        Check(nodes.Count == 6, "the tree keeps the readable elements and drops zero-size ones", $"{nodes.Count} nodes");
+        Check(nodes.All(n => n.Label.Length > 0), "every kept element has a label");
+        Check(!nodes.Any(n => n.Text == "Delete all data?" && n.Clickable && n.CenterX == 0), "static text is not marked tapable");
+
+        // tìm theo chữ
+        var ok = AiUiTree.Find(nodes, "OK");
+        Check(ok.Count == 2, "both OK buttons are found, neither is silently picked", $"{ok.Count}");
+        Check(ok.All(n => n.Clickable), "clickable matches rank first");
+        var cancel = AiUiTree.Find(nodes, "cancel");
+        Check(cancel.Count == 1 && cancel[0].Label == "Cancel", "search ignores case");
+        Check(AiUiTree.Find(nodes, "del data").Count == 1, "a partial query still finds the label");
+        Check(AiUiTree.Find(nodes, "nonexistent").Count == 0, "an absent label finds nothing");
+        Check(AiUiTree.Find(nodes, "  ").Count == 0, "an empty query finds nothing");
+        var byDesc = AiUiTree.Find(nodes, "Search");
+        Check(byDesc.Count == 1 && byDesc[0].Id.EndsWith("search"), "content-desc is searched too");
+        var byId = AiUiTree.FindById(nodes, "search");
+        Check(byId.Count == 1, "a short resource id matches the full id");
+        Check(AiUiTree.FindById(nodes, "com.android.settings:id/search").Count == 1, "a full resource id matches");
+
+        // hình học
+        Check(nodes.First(n => n.Label == "Cancel").CenterX == 300 && nodes.First(n => n.Label == "Cancel").CenterY == 2050,
+            "the centre of a button is computed from its bounds");
+        Check(AiUiTree.TryCenter(nodes.First(n => n.Label == "Cancel"), 1080, 2400, out var cx, out var cy)
+              && Math.Abs(cx - 300.0 / 1080) < 1e-9 && Math.Abs(cy - 2050.0 / 2400) < 1e-9, "the centre maps to 0..1");
+        Check(!AiUiTree.TryCenter(nodes[0], 0, 0, out _, out _), "an unknown screen size is refused");
+
+        // danh sách gọn
+        var compact = AiUiTree.Compact(nodes, 3);
+        Check(compact.Split('\n').Length == 4 && compact.Contains("more elements"), "the list is capped and says how many were left out");
+        Check(compact.Contains("★"), "tapable elements are marked");
+        Check(AiUiTree.Compact(nodes).Contains("field"), "input fields are labelled as fields");
+
+        // XML hỏng không được ném ngoại lệ
+        Check(AiUiTree.Parse(null).Count == 0, "null XML is empty, not a crash");
+        Check(AiUiTree.Parse("not xml at all").Count == 0, "garbage is empty, not a crash");
+        Check(AiUiTree.Parse("<hierarchy><node text=\"OK\" bounds=\"[0,0][10,10]\"").Count == 1,
+            "a dump cut mid-write still yields the elements it did contain");
+
+        // công cụ: bấm theo tên
+        var host = new TapHost();
+        var tools = new AiToolHost(host);
+        var amb = tools.ExecuteAsync("tap_text", """{"device":"1","text":"OK","index":0}""", CancellationToken.None).GetAwaiter().GetResult();
+        Check(!amb.Ok && amb.Content.Contains("2 controls match") && host.LastTouch == "",
+            "two identical labels are refused, nothing is tapped", amb.Summary);
+        var first = tools.ExecuteAsync("tap_text", """{"device":"1","text":"OK"}""", CancellationToken.None).GetAwaiter().GetResult();
+        Check(first.Ok && host.LastTouch.StartsWith("tap t1 0.2778,0.7708"),
+            "choosing a match taps the centre of that button", host.LastTouch);
+        host.ClearTouch();
+        var second = tools.ExecuteAsync("tap_text", """{"device":"1","text":"OK","index":2}""", CancellationToken.None).GetAwaiter().GetResult();
+        Check(second.Ok && host.LastTouch.StartsWith("tap t1 0.7222,0.7708"), "index picks the other one", host.LastTouch);
+        host.ClearTouch();
+        var byIdTool = tools.ExecuteAsync("tap_text", """{"device":"1","id":"search"}""", CancellationToken.None).GetAwaiter().GetResult();
+        Check(byIdTool.Ok && host.LastTouch.Contains("hold 60"), "a resource id tap works too", host.LastTouch);
+        host.ClearTouch();
+        var missing = tools.ExecuteAsync("tap_text", """{"device":"1","text":"Launch rockets"}""", CancellationToken.None).GetAwaiter().GetResult();
+        Check(!missing.Ok && host.LastTouch == "" && missing.Content.Contains("screen_text"),
+            "an unknown label is refused and points at screen_text");
+
+        // công cụ: đọc màn hình
+        var read = tools.ExecuteAsync("screen_text", """{"device":"1"}""", CancellationToken.None).GetAwaiter().GetResult();
+        Check(read.Ok && read.Content.Contains("Delete all data?") && read.Content.Contains("6 elements"),
+            "the screen is readable as text", read.Summary);
+        host.Xml = null;
+        var blind = tools.ExecuteAsync("screen_text", """{"device":"1"}""", CancellationToken.None).GetAwaiter().GetResult();
+        Check(!blind.Ok && blind.Content.Contains("look"), "no UI dump suggests look instead of guessing");
+    }
+
     // ---------------- kiểm tra bản cài (--verify / --repair) ----------------
     static void InstallCheckChecks()
     {
@@ -904,6 +991,19 @@ public static class SelfCheck
     /// <summary>Host giả cho phần chạm: ghi lại toạ độ đã nhận, không đụng tới máy thật.</summary>
     sealed class TapHost : IAiHost
     {
+        /// <summary>Cây giao diện giả: hai nút "OK" trùng tên, một ô nhập, một nút theo id.</summary>
+        public string? Xml { get; set; } = """
+            <hierarchy rotation="0">
+              <node text="" resource-id="android:id/content" class="android.widget.FrameLayout" clickable="false" bounds="[0,0][1080,2400]">
+                <node text="Delete all data?" class="android.widget.TextView" clickable="false" bounds="[100,600][980,700]" />
+                <node text="OK" class="android.widget.Button" clickable="true" bounds="[100,1800][500,1900]" />
+                <node text="OK" class="android.widget.Button" clickable="true" bounds="[580,1800][980,1900]" />
+                <node text="Cancel" class="android.widget.Button" clickable="true" bounds="[100,2000][500,2100]" />
+                <node text="" content-desc="Search" resource-id="com.android.settings:id/search" class="android.widget.ImageButton" clickable="true" bounds="[900,100][1060,260]" />
+                <node text="" class="android.widget.EditText" clickable="true" bounds="[100,300][980,420]" />
+              </node>
+            </hierarchy>
+            """;
         public string LastTouch { get; private set; } = "";
         public void ClearTouch() => LastTouch = "";
         public string AppVersion => "selfcheck";
@@ -929,6 +1029,8 @@ public static class SelfCheck
             LastTouch = $"swipe {id} {x1:0.0000},{y1:0.0000}->{x2:0.0000},{y2:0.0000} {ms}ms";
             return Task.FromResult("fake stream");
         }
+        public Task<(int W, int H)> ScreenSizeAsync(string id, CancellationToken ct) => Task.FromResult((1080, 2400));
+        public Task<string?> UiDumpAsync(string id, CancellationToken ct) => Task.FromResult<string?>(null);
         public void OpenViewer(string id) { }
         public void OpenSupport() { }
         public void OpenAiSettings() { }

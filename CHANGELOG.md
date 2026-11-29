@@ -3,6 +3,69 @@
 All notable changes to ControlPhone. This file lists only work that is actually implemented and testable in this
 repository — no planned features are listed as done.
 
+## 3.36.0 — tap the button by its name
+
+Vision (3.33/3.34) works, but it is the expensive way to press "OK": you photograph the screen, hope the model reads the right
+pixels, then map coordinates back. Android already publishes the answer — every label, button and input field with its exact
+bounds. This release reads it.
+
+```
+screen_text(device="3")
+ ★ OK · button · 300,1850
+ ★ Cancel · button · 300,2050
+   Delete all data? · text · 540,650
+ ★ (input field) · field · 540,360
+```
+
+```
+tap_text(device="3", text="Cancel")     → reads the tree, taps 300,2050, verifies
+```
+
+### Why this is the better first move
+
+| | `look` + `tap` | `screen_text` + `tap_text` |
+|---|---|---|
+| needs a vision model | yes | **no** — works with deepseek, gpt-3.5, anything |
+| accuracy | model must estimate pixels | exact bounds from the OS |
+| cost | ~120 KB image per phone | a few hundred bytes of text |
+| DPI / resolution | must convert | irrelevant |
+| layout, icons, games | **yes, sees them** | empty tree — falls back to vision |
+
+Both stay in the toolbox; the prompt now says words first, pictures when layout matters.
+
+### The safety rule that makes it usable
+
+Two buttons labelled "OK" is normal — and on a data-deletion dialog, choosing the wrong one is not recoverable. So `tap_text`
+returns **all** matches and refuses:
+
+```
+2 controls match "OK":
+  OK · 300,1850
+  OK · 780,1850
+Pick one with index=1..N, or use look and tap with a coordinate.
+```
+
+Nothing is injected on the phone until the choice is explicit.
+
+### Robustness details that matter in the field
+- A dump cut mid-write (screen animating) is repaired by closing the root element, so the elements it did contain are still usable.
+- `uiautomator` prints to stdout instead of XML, so the app dumps to `/sdcard/cp-ui-dump.xml`, reads it and **removes it** in a
+  `finally` block — no litter on the user's phone.
+- An empty `EditText` still appears as `(input field)`, because "where can I type" is exactly what a blank field means.
+- No dump at all (screen off, game surface) is reported as such and suggests `look`, instead of pretending the screen is blank.
+
+### Verification — self-check 494 → 523
+
+| Check | Expectation |
+|---|---|
+| parse | 6 readable nodes; zero-size and root frame dropped; labels non-empty |
+| find | both "OK" returned; case-insensitive; partial match; absent label → 0; blank query → 0 |
+| ids | short `search` and full `com.android.settings:id/search` both match |
+| geometry | Cancel centre = 300,2050 → 0.2778/0.8542 of the screen |
+| compact | cap + "… and N more"; `★` marks tapables; fields labelled |
+| broken input | null, garbage, truncated XML never throw |
+| tool | ambiguous label refused with nothing tapped · index picks the right button (0.2778 vs 0.7222) · id tap works · unknown label refused and points at `screen_text` |
+
 ## 3.35.0 — an install you can trust, and prove
 
 The requirement was blunt: installation must never fail on Windows. It cannot be promised by any installer — but every failure
