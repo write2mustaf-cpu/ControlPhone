@@ -75,7 +75,7 @@ npm run i18n:check                  # key coverage per language
 - New AI features must go through `AiToolHost` (schema + `Sensitive` flag) so the assistant stays auditable.
 - Tool output sent back to the model is truncated (`AiAgent.TruncateForModel`) and declared untrusted in the system
   prompt (rule 11) — keep both when touching the agent loop.
-- `--selfcheck` is the regression suite (415 checks as of 3.30.0): every new pure helper gets a `Check(...)` line, and
+- `--selfcheck` is the regression suite (440 checks as of 3.31.0): every new pure helper gets a `Check(...)` line, and
   CI runs it twice (build output + installed copy from the installer).
 
 ## "The app exits by itself" — read this first
@@ -93,6 +93,17 @@ npm run i18n:check                  # key coverage per language
    through the `ControlPhone.Native.ShowWindow` named event, and says so if nobody answers); an exception thrown while building
    `MainWindow` (dialog + `Shutdown(1)` instead of a headless process); an exception on a background thread
    (`AppDomain.UnhandledException` shows a dialog when `IsTerminating`).
+
+## The assistant fails over, and leaves a receipt
+`Ai/AiRouter.Chain(providers, preferredId, now)` orders who to try: selected provider → default → other usable ones (most
+recently successful first). Unusable = no base URL, no model, or no key **and** not a localhost URL (Ollama needs no key).
+A provider that failed in the last `FailureCooldown` (5 min) goes to the back of the queue, never out of it. The chain is
+capped at `MaxCandidates` (3) so one broken service can't burn every quota. `AiAgent` walks the chain per round, keeps the
+provider that answered for later rounds, and marks `AiProvider.LastError/LastErrorAt` on failure.
+`Ai/AiAudit` appends one JSON line per tool run (and per provider failure) to `data/ai/audit.jsonl`, rotating at 1 MB:
+tool, targets in the arguments, duration, result. `AiAudit.Redact` masks `sk-…`, `AIza…`, bearer tokens, `api_key=…` and any
+long base64 run before writing — a key pasted into a tool argument never reaches the file. The `read_ai_audit` tool exposes
+the tail to the assistant, `AiAudit.Clear()` lets the user erase it.
 
 ## A frozen tile heals itself
 `Core/StreamWatchdog.Decide(online, video, msSinceProgress, attempts, msSinceRestart)` is the whole policy, pure and tested:

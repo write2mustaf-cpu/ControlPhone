@@ -41,26 +41,59 @@ public sealed class AiAgent(AiToolHost tools)
         var usage = new AiUsage(0, 0);
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
+        // Chuỗi dự phòng: nhà cung cấp đang dùng trước, rồi tới những nhà cung cấp khác đã cấu hình. Một dịch vụ sập
+        // hoặc một khoá hết hạn không được phép làm dừng công việc giữa chừng: thử cái kế tiếp, và giữ lựa chọn mới cho
+        // các vòng sau để cuộc hội thoại không nhảy qua nhảy lại giữa các model.
+        var chain = new List<(AiProvider P, string Key)> { (provider, apiKey) };
+        foreach (var p in AiRouter.Chain(AiStore.Providers, provider.Id, DateTime.Now))
+            if (p.Id != provider.Id) chain.Add((p, AiStore.KeyOf(p)));
+        chain = chain.Take(AiRouter.MaxCandidates).ToList();
+        var pick = 0;
+
         for (int round = 0; round < rounds; round++)
         {
             ct.ThrowIfCancellationRequested();
-            Emit(new AiEvent(AiEventKind.Status, round == 0 ? "thinking" : "continuing"));
 
-            var history = BuildHistory(chat);
-            // Phát trực tiếp chỉ để hiện chữ dần dần; nếu nhà cung cấp không hỗ trợ (null) thì gọi cách thường.
-            AiReply? streamed = null;
-            if (settings.Stream)
-                streamed = await AiClient.ChatStreamAsync(provider, apiKey, history, specs,
-                    d => Emit(new AiEvent(AiEventKind.AssistantDelta, d)), ct).ConfigureAwait(false);
-            var reply = streamed ?? await AiClient.ChatAsync(provider, apiKey, history, specs, ct).ConfigureAwait(false);
-            usage += reply.Usage;
-
-            if (!reply.Ok)
+            AiReply reply;
+            while (true)
             {
-                var err = new AiMessage { Role = "assistant", Content = reply.Error ?? "error", Error = true };
-                chat.Messages.Add(err);
-                Emit(new AiEvent(AiEventKind.Error, err.Content));
-                return;
+                var (pr, key) = chain[pick];
+                Emit(new AiEvent(AiEventKind.Status, AiRouter.FallbackStatus(pick, chain.Count, pr.Display)));
+                var history = BuildHistory(chat);
+                // Phát trực tiếp chỉ để hiện chữ dần dần; nếu nhà cung cấp không hỗ trợ (null) thì gọi cách thường.
+                AiReply? streamed = null;
+                if (settings.Stream)
+                    streamed = await AiClient.ChatStreamAsync(pr, key, history, specs,
+                        d => Emit(new AiEvent(AiEventKind.AssistantDelta, d)), ct).ConfigureAwait(false);
+                reply = streamed ?? await AiClient.ChatAsync(pr, key, history, specs, ct).ConfigureAwait(false);
+                usage += reply.Usage;
+                if (reply.Ok)
+                {
+                    if (pick > 0)
+                    {
+                        provider = pr;
+                        chat.ProviderId = pr.Id;
+                        chat.Model = pr.Model;
+                        Emit(new AiEvent(AiEventKind.Status, $"using {pr.Display} ({pr.Model})"));
+                    }
+                    break;
+                }
+
+                // Ghi lại cả thất bại của nhà cung cấp: sổ kiểm toán không chỉ để xem AI đã làm gì trên máy, mà cả khi
+                // nào nó không gọi được ai.
+                AiAudit.Record(chat.Id, pr.Display, pr.Model, "@provider", "", false, 0, reply.Error ?? "error");
+                pr.LastError = reply.Error ?? "error";
+                pr.LastErrorAt = DateTime.Now;
+                if (pick + 1 >= chain.Count)
+                {
+                    AiStore.Save();
+                    var tries = chain.Count > 1 ? $" (tried {chain.Count} providers)" : "";
+                    var err = new AiMessage { Role = "assistant", Content = (reply.Error ?? "error") + tries, Error = true };
+                    chat.Messages.Add(err);
+                    Emit(new AiEvent(AiEventKind.Error, err.Content));
+                    return;
+                }
+                pick++;
             }
 
             // Luồng bị cắt giữa chừng: chữ đã hiện là thật, nhưng phải nói rõ là thiếu — người dùng không được đọc một câu
@@ -105,7 +138,11 @@ public sealed class AiAgent(AiToolHost tools)
                         continue;
                     }
                 }
+                var sw = System.Diagnostics.Stopwatch.StartNew();
                 result = await tools.ExecuteAsync(call.Name, call.ArgumentsJson, ct).ConfigureAwait(false);
+                sw.Stop();
+                AiAudit.Record(chat.Id, provider.Display, provider.Model, call.Name, call.ArgumentsJson,
+                    result.Ok, sw.ElapsedMilliseconds, result.Summary);
                 Emit(new AiEvent(AiEventKind.ToolEnd, spec.Name, call, result, result.Ok));
                 chat.Messages.Add(ToolMessage(call, result));
             }

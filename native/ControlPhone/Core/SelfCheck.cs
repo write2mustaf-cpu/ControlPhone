@@ -49,6 +49,8 @@ public static class SelfCheck
             BatchChecks();
             DiagChecks();
             SafeModeChecks();
+            AiRouterChecks();
+            AiAuditChecks();
             WatchdogChecks();
             DeviceLogChecks();
             StreamChecks();
@@ -729,6 +731,78 @@ public static class SelfCheck
             "a stream that broke before any text still falls back to the plain call");
         Check(new Ai.AiReply { Text = "x", Incomplete = true }.Incomplete && new Ai.AiReply { Text = "x" }.Ok,
             "a complete reply is not marked incomplete");
+    }
+
+    // ---------------- định tuyến & dự phòng nhà cung cấp AI ----------------
+    static void AiRouterChecks()
+    {
+        var now = new DateTime(2026, 1, 1, 12, 0, 0);
+        AiProvider P(string id, string name, string url, string model, bool key, bool isDefault = false) => new()
+        {
+            Id = id, Name = name, BaseUrl = url, Model = model, IsDefault = isDefault,
+            KeyProtected = key ? "x" : "",
+        };
+
+        var primary = P("a", "Primary", "https://api.example.com/v1", "m1", true);
+        var backup = P("b", "Backup", "https://api2.example.com/v1", "m2", true, isDefault: true);
+        var noKey = P("c", "NoKey", "https://api3.example.com/v1", "m3", false);
+        var local = P("d", "Ollama", "http://localhost:11434/v1", "qwen", false);
+
+        Check(!AiRouter.Usable(noKey), "a provider without a key is not used");
+        Check(AiRouter.Usable(local) && AiRouter.IsLocal(local), "a local provider needs no key");
+        Check(!AiRouter.Usable(new AiProvider { BaseUrl = "", Model = "m", KeyProtected = "x" }), "an empty base url is not usable");
+
+        var chain = AiRouter.Chain([primary, backup, noKey, local], primary.Id, now);
+        Check(chain.Count == 3, "the chain caps at three providers", chain.Count + " candidates");
+        Check(chain[0].Id == "a", "the selected provider is tried first", chain[0].Name);
+        Check(chain[1].Id == "b", "the default provider is the first fallback", chain[1].Name);
+        Check(chain.All(p => p.Id != "c"), "a provider without a key never enters the chain");
+        Check(chain.Any(p => p.Id == "d"), "the local provider is a valid fallback");
+
+        // nhà cung cấp vừa lỗi bị đẩy xuống cuối danh sách thử
+        var flaky = P("e", "Flaky", "https://api4.example.com/v1", "m5", true);
+        flaky.LastOk = now.AddMinutes(-1);
+        flaky.LastError = "timeout";
+        flaky.LastErrorAt = now.AddMinutes(-1);
+        var healthy = P("f", "Healthy", "https://api5.example.com/v1", "m6", true);
+        healthy.LastOk = now.AddHours(-2);
+        var order = AiRouter.Chain([flaky, healthy], null, now);
+        Check(order[0].Id == "f", "a provider that just failed goes behind a healthy one", order[0].Name);
+        Check(AiRouter.RecentlyFailed(flaky, now) && !AiRouter.RecentlyFailed(flaky, now.AddMinutes(6)),
+            "the failure cooldown expires after five minutes");
+
+        // không có nhà cung cấp nào dùng được → chuỗi rỗng (nơi gọi hiện lỗi cấu hình, không treo)
+        Check(AiRouter.Chain([noKey], null, now).Count == 0, "no usable provider gives an empty chain");
+        Check(AiRouter.Chain([], "missing", now).Count == 0, "an unknown preferred id is ignored");
+        Check(AiRouter.FallbackStatus(0, 2, "X") == "thinking" && AiRouter.FallbackStatus(1, 2, "Groq").Contains("2/2"),
+            "the status line says which fallback is being tried", AiRouter.FallbackStatus(1, 2, "Groq"));
+    }
+
+    // ---------------- sổ kiểm toán của trợ lý AI ----------------
+    static void AiAuditChecks()
+    {
+        Check(AiAudit.Redact("sk-abcdefgh12345678").Contains("***") && !AiAudit.Redact("sk-abcdefgh12345678").Contains("abcdefgh"),
+            "an OpenAI-style key is masked");
+        Check(!AiAudit.Redact("AIzaSyD-1234567890abcdefghijklmnop").Contains("SyD-1234"), "a Google key is masked");
+        Check(!AiAudit.Redact("Authorization: Bearer abcdef1234567890").Contains("abcdef1234567890"), "a bearer token is masked");
+        Check(!AiAudit.Redact("""{"api_key":"abcd123456"}""").Contains("abcd123456"), "a key in the arguments is masked");
+        Check(!AiAudit.Redact("blob " + new string('A', 60)).Contains(new string('A', 45)), "a long base64 blob is masked");
+        var plain = "tap Settings then Apps";
+        Check(AiAudit.Redact(plain) == plain, "ordinary arguments are left alone", AiAudit.Redact(plain));
+        Check(AiAudit.Redact(new string('x', 900)).Length <= 601, "one audit line stays small");
+
+        AiAudit.Clear();
+        Check(AiAudit.Tail(5).Count == 0 && AiAudit.Format(AiAudit.Tail(5)).Contains("empty"), "an empty audit log says so");
+        AiAudit.Record("selfcheck", "Test Provider", "test-model", "tap", """{"device":"1","x":10}""", true, 42, "tapped 1 phone");
+        AiAudit.Record("selfcheck", "Test Provider", "test-model", "install_apk", """{"path":"C:\a.apk"}""", false, 7, "failed");
+        var tail = AiAudit.Tail(10);
+        Check(tail.Count == 2, "both audit entries are readable", tail.Count + " entries");
+        Check(tail[1].Tool == "install_apk" && !tail[1].Ok && tail[1].Ms == 7, "the failure and its duration are recorded");
+        Check(tail[0].Tool == "tap" && tail[0].Ok && tail[0].Summary.Contains("tapped"), "the success keeps its summary");
+        Check(AiAudit.Format(tail).Contains("tap") && AiAudit.Format(tail).Contains("FAIL"), "the text form flags failures");
+        Check(AiAudit.Count() == 2, "count matches what was written", AiAudit.Count().ToString());
+        AiAudit.Clear();
+        Check(AiAudit.Tail(10).Count == 0, "the user can erase the audit log");
     }
 
     // ---------------- tự phục hồi luồng lưới ----------------

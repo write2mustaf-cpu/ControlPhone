@@ -169,6 +169,14 @@ public sealed class AiToolHost
                    ("kbps", "integer", "Video bitrate in kbps (30-20000; 0 = keep)", false)), true,
             (a, ct) => Task.FromResult(SetQuality(a))),
 
+        new("read_ai_audit", "Read the audit log of what the AI actually executed: tool name, phone targets, duration, result. Read-only.",
+            Schema(("lines", "integer", "How many entries (default 30, max 200)", false)), false, (a, ct) =>
+            {
+                var n = Math.Clamp(I(a, "lines", 30), 1, 200);
+                var entries = AiAudit.Tail(n);
+                return Task.FromResult(new AiToolResult(true, AiAudit.Format(entries), $"{entries.Count} audit entries"));
+            }),
+
         new("open_support", "Open the 'Our links & support' section (email, Telegram channel and group, Facebook page, Sham Cash ID).", Schema(), false,
             (a, ct) => { host.OpenSupport(); return Task.FromResult(new AiToolResult(true, "Opened the support section.", "opened support")); }),
 
