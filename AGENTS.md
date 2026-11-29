@@ -298,3 +298,11 @@ stream ended early: that is the user's money.
 - Assets: Setup 60,588,267 B sha256 `f6c493db…`, zip 84,363,025 B sha256 `27cce5cc…` (435 entries, integrity ok). Scoop `9af090d0`.
 - Open: crash loss bounded by ~5 s; two files on rotation; video-only; still no physical-phone run; winget blocked on token scope.
 
+## 3.42.0 shipped (PR #46, merge 9cf2508, CI 626 passed, release run 46316358150)
+- Fragmented MP4: `ftyp`, one `moov` (`mvex`/`trex`, empty stbl), then `moof`+`mdat` every 30 frames with `tfhd`/`tfdt`/`trun` v1
+  (signed composition offsets). Playable while recording; a kill loses ≤ 29 frames; memory constant. `free`-box checkpoint hack removed.
+- ffprobe: 180/5.998 s/6 fragments; 90 B-frames/2.999 s; 100 then killed → 90/2.999 s; copy at frame 65 → 60/1.999 s; rotation ok; seeks ok.
+- `trun.data_offset` must be `moof + 16` (largesize mdat header), not `+8`.
+- Assets: Setup 60,586,098 B sha256 `5dcceca7…`, zip 84,363,850 B sha256 `58da45d9…` (435 entries, integrity ok). Scoop bumped.
+- Open: crash loss ~1 s not 0; two files on rotation; video-only; no physical-phone run; winget blocked on token scope.
+
