@@ -75,7 +75,7 @@ npm run i18n:check                  # key coverage per language
 - New AI features must go through `AiToolHost` (schema + `Sensitive` flag) so the assistant stays auditable.
 - Tool output sent back to the model is truncated (`AiAgent.TruncateForModel`) and declared untrusted in the system
   prompt (rule 11) — keep both when touching the agent loop.
-- `--selfcheck` is the regression suite (567 checks as of 3.38.0): every new pure helper gets a `Check(...)` line, and
+- `--selfcheck` is the regression suite (589 checks as of 3.39.0): every new pure helper gets a `Check(...)` line, and
   CI runs it twice (build output + installed copy from the installer).
 
 ## "The app exits by itself" — read this first
@@ -104,6 +104,12 @@ in all three protocols — and drops them with an explicit note when the model h
 `AiClient` body builders emit `image_url` data URLs (OpenAI), `image` base64 blocks (Anthropic) and `inline_data` (Gemini) only
 when a message carries images; text-only turns keep the old plain-string shape. `AiMessage.Images` is `[JsonIgnore]`, so chats on
 disk never grow by megabytes of base64.
+
+## Native handles have no second chance
+`H264Decoder` wraps `avcodec` allocations and has **no finalizer**: a dropped reference leaks native memory silently, and the
+managed heap view shows nothing. Anything per-phone that implements `IDisposable` goes through `PhoneDevice.ReleaseMedia()`,
+which `DeviceManager.Remove` and `Dispose` both call. Same rule for buffers: `FrameBuffer.BeginWrite` refuses absurd sizes
+rather than trusting a phone's reported dimensions.
 
 ## A preset must be able to *clear*, not only to set
 `FleetPreset.ApplyTo` overwrites the six level fields even with `null` — that is the only way to hand a phone back to the shared

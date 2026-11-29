@@ -183,6 +183,19 @@ public sealed class PhoneDevice : INotifyPropertyChanged
 
     public PhoneDevice(string id) { Id = id; }
 
+    /// <summary>
+    /// Trả mọi tài nguyên native của máy này (phiên trước bộ giải mã, vì phiên đang bơm khung vào bộ giải mã) rồi quên
+    /// chúng. Gọi lại lần hai trả 0 — nhờ vậy gọi được cả khi gỡ máy lẫn khi thoát app mà không sợ đóng hai lần.
+    /// </summary>
+    internal int ReleaseMedia()
+    {
+        var n = MediaRelease.All(Thumb, Hq, PrevThumb, Boost, Recovery, ThumbDecoder, HqDecoder, BoostDecoder);
+        Thumb = Hq = PrevThumb = Boost = null;
+        ThumbDecoder = HqDecoder = BoostDecoder = null;
+        Recovery = null;
+        return n;
+    }
+
     public event PropertyChangedEventHandler? PropertyChanged;
     void Raise(string n) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));
 

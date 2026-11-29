@@ -51,6 +51,7 @@ public static class SelfCheck
             SafeModeChecks();
             FlapChecks();
             FleetChecks();
+            LeakChecks();
             UiTreeChecks();
             InstallCheckChecks();
             AiTapChecks();
@@ -826,6 +827,83 @@ public static class SelfCheck
     // ---------------- máy nhấp nháy (cáp/cổng/Wi-Fi) ----------------
 
     /// <summary>Mẫu hình ảnh dùng chung + tệp CSV kê khai thiết bị.</summary>
+
+    /// <summary>Rò rỉ bộ nhớ native khi máy rời danh sách + trần kích thước khung.</summary>
+    static void LeakChecks()
+    {
+        // ---- MediaRelease: giải phóng hết, không để một mục hỏng chặn các mục khác ----
+        Check(MediaRelease.All(null, null) == 0, "releasing nothing reports nothing");
+
+        var a = new DisposableSpy(); var b = new DisposableSpy(); var c = new DisposableSpy();
+        Check(MediaRelease.All(a, null, b, c) == 3, "a null in the middle does not stop the release");
+        Check(a.Disposed && b.Disposed && c.Disposed, "every handle in the list is disposed");
+        Check(a.Times == 1, "a handle is disposed exactly once", a.Times.ToString());
+
+        var good = new DisposableSpy(); var bad = new ThrowingDisposable();
+        var released = MediaRelease.All(bad, good);
+        Check(good.Disposed && released == 1, "a session that throws on close does not keep the others", released.ToString());
+
+        // ---- FrameBuffer: cấp phát có trần, không cấp phát lại khi khung nhỏ đi ----
+        var fb = new Video.FrameBuffer();
+        var first = fb.BeginWrite(480, 800);
+        Check(first != null && first.Length == 480 * 800 * 4, "a normal frame gets a buffer of its size");
+        fb.EndWrite();
+        Check(fb.TryTake((_, w, h) => { }) && fb.Size == (480, 800), "the frame becomes readable with its own size", fb.Size.ToString());
+
+        // hai ô đệm đổi chỗ cho nhau: khung thứ ba quay lại ô thứ nhất, không cấp phát mới
+        var second = fb.BeginWrite(480, 800);
+        Check(second != null && !ReferenceEquals(second, first), "the second frame uses the other slot");
+        fb.EndWrite();
+        var third = fb.BeginWrite(480, 800);
+        Check(ReferenceEquals(third, first), "the third frame goes back to the first slot — no allocation per frame");
+        fb.EndWrite();
+        var smaller = fb.BeginWrite(240, 400);
+        Check(ReferenceEquals(smaller, second), "a smaller frame reuses the other slot instead of allocating");
+        fb.EndWrite();
+        var bigger = fb.BeginWrite(1080, 2400);
+        Check(bigger != null && bigger.Length == 1080 * 2400 * 4 && !ReferenceEquals(bigger, first), "a bigger frame does get a bigger buffer");
+
+        var rejected = new Video.FrameBuffer();
+        Check(rejected.BeginWrite(0, 100) == null, "a zero-width frame is refused");
+        Check(rejected.BeginWrite(5000, 5000) == null, "a frame beyond the 64 MB ceiling is refused");
+        Check(rejected.RejectedFrames == 2, "both refusals are counted", rejected.RejectedFrames.ToString());
+        Check(rejected.BeginWrite(12000, 12000) == null && rejected.RejectedFrames == 3, "an absurd size is refused, not allocated");
+
+        var keeper = new Video.FrameBuffer();
+        var buf = keeper.BeginWrite(300, 500);
+        if (buf != null) { buf[0] = 7; keeper.EndWrite(); }
+        keeper.BeginWrite(9000, 9000);
+        var kept = false; var keptByte = (byte)0;
+        keeper.TryTake((px, _, _) => { kept = true; keptByte = px[0]; });
+        Check(kept && keptByte == 7, "a refused frame never replaces the last good one", $"kept={kept} byte={keptByte}");
+        Check(keeper.Size == (300, 500), "a refused frame leaves the reported size alone", keeper.Size.ToString());
+
+        // ---- máy rời danh sách: tài nguyên đi theo, lịch sử nhấp nháy cũng đi ----
+        var dev = new PhoneDevice("selfcheck-leak-device");
+        Check(dev.ReleaseMedia() == 0, "a phone with no media releases nothing");
+        Check(dev.ReleaseMedia() == 0, "releasing twice is harmless");
+
+        var id = "selfcheck-leak-flap";
+        Flap.Reset(id);
+        var before = Flap.Tracked;
+        for (int i = 0; i < Flap.Threshold; i++) Flap.Note(id, 1_000 + i);
+        Check(Flap.IsFlapping(id, 2_000), "the phone is flapping before it leaves the list");
+        Flap.Reset(id);
+        Check(Flap.Tracked == before, "removing a phone does not leave its flap history behind", $"{Flap.Tracked} vs {before}");
+        Check(!Flap.IsFlapping(id, 2_000), "a re-added phone starts with a clean flap history");
+    }
+
+    sealed class DisposableSpy : IDisposable
+    {
+        public bool Disposed; public int Times;
+        public void Dispose() { Disposed = true; Times++; }
+    }
+
+    sealed class ThrowingDisposable : IDisposable
+    {
+        public void Dispose() => throw new InvalidOperationException("already closed");
+    }
+
     static void FleetChecks()
     {
         // ---- mẫu: tên ----

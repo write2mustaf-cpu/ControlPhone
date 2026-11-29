@@ -60,7 +60,14 @@ public sealed class DeviceManager : IDisposable
     }
 
     void Add(PhoneDevice d) { byId[d.Id] = d; Devices.Add(d); ListChanged?.Invoke(); }
-    void Remove(PhoneDevice d) { if (byId.TryGetValue(d.Id, out var x) && x == d) byId.Remove(d.Id); Devices.Remove(d); ListChanged?.Invoke(); }
+    void Remove(PhoneDevice d)
+    {
+        if (byId.TryGetValue(d.Id, out var x) && x == d) byId.Remove(d.Id);
+        Devices.Remove(d);
+        d.ReleaseMedia();   // bộ giải mã không có finalizer: bỏ tham chiếu là rò bộ nhớ native
+        Flap.Reset(d.Id);   // máy đã rời danh sách thì lịch sử nhấp nháy của nó cũng phải đi
+        ListChanged?.Invoke();
+    }
     void Changed(PhoneDevice d) { d.Changed(); ListChanged?.Invoke(); }
 
     // ---------- theo dõi adb ----------
@@ -1343,6 +1350,6 @@ public sealed class DeviceManager : IDisposable
         stopping = true;
         infoTimer?.Stop(); wifiTimer?.Stop();
         cts.Cancel();
-        foreach (var d in byId.Values) { StopSessions(d); d.Recovery?.Dispose(); }
+        foreach (var d in byId.Values) { StopSessions(d); d.ReleaseMedia(); }
     }
 }

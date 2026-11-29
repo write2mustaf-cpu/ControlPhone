@@ -3,6 +3,44 @@
 All notable changes to ControlPhone. This file lists only work that is actually implemented and testable in this
 repository — no planned features are listed as done.
 
+## 3.39.0 — the leak every removed phone left behind
+
+Two memory defects found by reading the code, not by guessing. No AI changes; that area is frozen.
+
+### 1. Removing a phone never freed its decoder
+`d.ThumbDecoder = new H264Decoder(...)` was created on every stream open and **never disposed** — not on `Remove`, not on
+`RemoveOffline`, not at shutdown. `H264Decoder` has no finalizer, so dropping the reference freed the managed object while the
+native `AVCodecContext`, its `AVFrame`s and the `av_malloc`'d planes stayed allocated until the process exited. On a farm where
+phones reappear with a new address (`Wi-Fi → USB`, `Xoá máy mất kết nối`, DHCP change) every visit cost several MB:
+
+```
+1080p decoder ≈ 8 MB native   ·   1 000 removes ≈ 8 GB, invisible in Task Manager's managed view
+```
+
+`PhoneDevice.ReleaseMedia()` now frees the sessions **before** the decoders (a session is still pushing frames into its
+decoder), then forgets them, and returns how many handles it released. It is idempotent — calling it from `Remove` and again
+from `Dispose` releases nothing twice. `Remove` also calls `Flap.Reset`, whose `Tracked` counter was documented as a leak check
+and had no caller in the app at all.
+
+### 2. A frame buffer with no ceiling
+`FrameBuffer.BeginWrite(w, h)` allocated `w × h × 4` from whatever the phone reported. A broken firmware or a corrupted session
+meta packet asking for 20000×20000 would ask for 1.6 GB per phone. Now:
+
+- anything above 4096×4096 (64 MB) is **refused and counted** (`RejectedFrames`), the previous good frame stays on screen;
+- a smaller frame reuses the existing buffer instead of allocating a new one;
+- the two buffers keep alternating, so steady streaming allocates nothing after the second frame.
+
+### Verification — self-check 567 → 589
+
+| Area | Check |
+|---|---|
+| release | nulls skipped, nulls in the middle do not stop the rest, one throwing handle does not keep the others, exactly one dispose per handle |
+| buffers | steady streaming cycles two slots (no allocation per frame), smaller frame reuses the slot, bigger one grows |
+| ceiling | zero and absurd sizes refused **and counted**, and a refused frame never overwrites the last good one or its reported size |
+| lifecycle | `ReleaseMedia` twice returns 0 twice; a removed phone leaves no flap history and comes back with a clean one |
+
+All 22 ran green on a Linux .NET harness against the real source before CI.
+
 ## 3.38.0 — one preset for fifty phones, one file for the whole fleet
 
 Fifty phones do not have fifty problems; they have three. Up to now every one of them had to be tuned by hand, and the only record

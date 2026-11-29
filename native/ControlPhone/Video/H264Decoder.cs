@@ -12,10 +12,27 @@ public sealed class FrameBuffer
     bool dirty;
     public long Frames;
 
-    internal byte[] BeginWrite(int w, int h)
+    /// <summary>Trần một khung: 4096×4096 điểm ảnh BGRA (64 MB).</summary>
+    public const long MaxFrameBytes = 4096L * 4096 * 4;
+
+    long rejected;
+
+    /// <summary>Số khung bị từ chối vì kích thước vô lý (firmware lỗi / gói hỏng) — chỉ để chẩn đoán.</summary>
+    public long RejectedFrames => Interlocked.Read(ref rejected);
+
+    /// <summary>
+    /// Cấp chỗ cho khung tiếp theo; null = từ chối. Máy báo kích thước vô lý mà vẫn cấp phát theo thì một trại 100 máy
+    /// ăn hết RAM của máy tính. Bộ đệm cũ chỉ được thay khi nhỏ hơn khung mới, nên đổi độ phân giải nhỏ lại không cấp phát.
+    /// </summary>
+    internal byte[]? BeginWrite(int w, int h)
     {
+        if (w <= 0 || h <= 0 || (long)w * h * 4 > MaxFrameBytes)
+        {
+            Interlocked.Increment(ref rejected);
+            return null;
+        }
         int need = w * h * 4;
-        if (back.Length != need) back = new byte[need];
+        if (back.Length < need) back = new byte[need];
         backW = w; backH = h;
         return back;
     }
@@ -148,6 +165,7 @@ public sealed unsafe class H264Decoder : IDisposable
         int[] ty = full ? YF : YL, trv = full ? RVF : RV, tgu = full ? GUF : GU, tgv = full ? GVF : GV, tbu = full ? BUF : BU;
         byte* py = Ffmpeg.FrameData(f, 0), pu = Ffmpeg.FrameData(f, 1), pv = Ffmpeg.FrameData(f, 2);
         var dst = Output.BeginWrite(w, h);
+        if (dst == null) return; // kích thước vô lý: giữ nguyên khung tốt cuối cùng
         fixed (byte* d0 = dst) fixed (byte* clip0 = Clip)
         fixed (int* cy = ty, crv = trv, cgu = tgu, cgv = tgv, cbu = tbu)
         {
