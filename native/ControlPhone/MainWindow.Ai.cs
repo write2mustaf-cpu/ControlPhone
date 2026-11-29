@@ -273,6 +273,81 @@ public partial class MainWindow : IAiHost
     public string? AdbAddress(string id) =>
         OnUi(() => manager.Devices.FirstOrDefault(d => d.Id == id && !d.Pending)?.ActiveAddr);
 
+    /// <summary>Kích thước màn hình theo pixel thật của máy, chỉ cần khi không có luồng trực tiếp để chạm.</summary>
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int W, int H)> screenSizes = new();
+
+    async Task<(int W, int H)> ScreenSizeAsync(string addr, CancellationToken ct)
+    {
+        if (screenSizes.TryGetValue(addr, out var cached)) return cached;
+        var o = await AdbClient.ShellAsync(addr, "wm size", 8000, ct).ConfigureAwait(false);
+        var m = System.Text.RegularExpressions.Regex.Match(o ?? "", @"(\d+)\s*x\s*(\d+)");
+        if (!m.Success || !int.TryParse(m.Groups[1].Value, out var w) || !int.TryParse(m.Groups[2].Value, out var h) || w < 100 || h < 100)
+            return (0, 0);
+        screenSizes[addr] = (w, h);
+        return (w, h);
+    }
+
+    /// <summary>
+    /// Chạm một điểm trên máy. Có luồng trực tiếp thì chạm qua scrcpy (nhanh, đúng như người dùng bấm); không có thì dùng
+    /// <c>adb shell input tap</c> để trợ lý vẫn làm việc được với máy chưa mở hình.
+    /// </summary>
+    public async Task<string> TapAsync(string id, double nx, double ny, int holdMs, CancellationToken ct)
+    {
+        var d = OnUi(() => manager.Devices.FirstOrDefault(x => x.Id == id && !x.Pending));
+        if (d == null) return "phone not found";
+        var nx1 = Math.Clamp(nx, 0, 1);
+        var ny1 = Math.Clamp(ny, 0, 1);
+        if (d.ControlSession is { } live)
+        {
+            if (!live.Touch(Scrcpy.ControlMessages.ActionDown, nx1, ny1)) return "the live stream rejected the touch";
+            if (holdMs > 0) await Task.Delay(holdMs, ct).ConfigureAwait(false);
+            live.Touch(Scrcpy.ControlMessages.ActionUp, nx1, ny1);
+            return "tapped over the live stream";
+        }
+        var addr = d.ActiveAddr;
+        if (addr == null) return "no connection to this phone";
+        var (w, h) = await ScreenSizeAsync(addr, ct).ConfigureAwait(false);
+        if (w == 0) return "could not read the screen size of this phone";
+        var px = (int)Math.Round(nx1 * (w - 1));
+        var py = (int)Math.Round(ny1 * (h - 1));
+        if (holdMs >= 500)
+            await AdbClient.ShellAsync(addr, $"input swipe {px} {py} {px} {py} {holdMs}", holdMs + 10000, ct).ConfigureAwait(false);
+        else
+            await AdbClient.ShellAsync(addr, $"input tap {px} {py}", 10000, ct).ConfigureAwait(false);
+        return $"tapped over ADB at {px},{py} of {w}×{h}";
+    }
+
+    /// <summary>Vuốt một đường trên máy: qua luồng trực tiếp nếu có, nếu không thì <c>adb shell input swipe</c>.</summary>
+    public async Task<string> SwipeAsync(string id, double x1, double y1, double x2, double y2, int ms, CancellationToken ct)
+    {
+        var d = OnUi(() => manager.Devices.FirstOrDefault(x => x.Id == id && !x.Pending));
+        if (d == null) return "phone not found";
+        x1 = Math.Clamp(x1, 0, 1); y1 = Math.Clamp(y1, 0, 1); x2 = Math.Clamp(x2, 0, 1); y2 = Math.Clamp(y2, 0, 1);
+        if (d.ControlSession is { } live)
+        {
+            const int steps = 10;
+            if (!live.Touch(Scrcpy.ControlMessages.ActionDown, x1, y1)) return "the live stream rejected the touch";
+            var step = ms <= 0 ? 0 : ms / steps;
+            for (int i = 1; i <= steps; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var f = i / (double)steps;
+                live.Touch(Scrcpy.ControlMessages.ActionMove, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f);
+                if (step > 0) await Task.Delay(step, ct).ConfigureAwait(false);
+            }
+            live.Touch(Scrcpy.ControlMessages.ActionUp, x2, y2);
+            return "swiped over the live stream";
+        }
+        var addr = d.ActiveAddr;
+        if (addr == null) return "no connection to this phone";
+        var (w, h) = await ScreenSizeAsync(addr, ct).ConfigureAwait(false);
+        if (w == 0) return "could not read the screen size of this phone";
+        var ax = (int)Math.Round(x1 * (w - 1)); var ay = (int)Math.Round(y1 * (h - 1));
+        var bx = (int)Math.Round(x2 * (w - 1)); var by = (int)Math.Round(y2 * (h - 1));
+        await AdbClient.ShellAsync(addr, $"input swipe {ax} {ay} {bx} {by} {Math.Clamp(ms, 50, 5000)}", 15000, ct).ConfigureAwait(false);
+        return $"swiped over ADB from {ax},{ay} to {bx},{by}";
+    }
+
     void IAiHost.OpenViewer(string id) => OnUiDo(() => OpenViewer(id));
 
     public void OpenSupport() => OnUiDo(DlgSupport);

@@ -27,6 +27,10 @@ public interface IAiHost
     Task<string> RunBatchAsync(string op, List<string> ids, Dictionary<string, object?> args, CancellationToken ct);
     /// <summary>Địa chỉ ADB đang dùng của một máy (serial USB hoặc ip:port) — null nếu máy không sẵn sàng.</summary>
     string? AdbAddress(string id);
+    /// <summary>Chạm (hoặc giữ) tại toạ độ chuẩn hoá 0..1 của màn hình máy. Trả về mô tả đường đã dùng.</summary>
+    Task<string> TapAsync(string id, double nx, double ny, int holdMs, CancellationToken ct);
+    /// <summary>Vuốt từ điểm này tới điểm kia trong <paramref name="ms"/> mili giây (toạ độ chuẩn hoá 0..1).</summary>
+    Task<string> SwipeAsync(string id, double x1, double y1, double x2, double y2, int ms, CancellationToken ct);
     void OpenViewer(string id);
     void OpenSupport();
     void OpenAiSettings();
@@ -175,6 +179,16 @@ public sealed class AiToolHost
             Schema(("devices", "array", DeviceArg, false), ("question", "string", "What to check on the screen (optional)", false)), true,
             (a, ct) => Look(a, ct)),
 
+        new("tap", "Tap what you SEE. Coordinates are pixels in the screenshot you last got from look for that phone — not the phone's own resolution, not 0..1. Call look first, read the target's position in that image, then tap. Add toX/toY to swipe instead, and hold (ms) to long-press.",
+            Schema(("device", "string", DeviceArgReq, true),
+                   ("x", "number", "X in the last screenshot of this phone", true),
+                   ("y", "number", "Y in the last screenshot of this phone", true),
+                   ("hold", "integer", "Long-press duration in ms (default 60, max 5000)", false),
+                   ("toX", "number", "Swipe end X (same screenshot space)", false),
+                   ("toY", "number", "Swipe end Y (same screenshot space)", false),
+                   ("ms", "integer", "Swipe duration in ms (default 300, max 5000)", false)), true,
+            (a, ct) => Tap(a, ct)),
+
         new("read_ai_audit", "Read the audit log of what the AI actually executed: tool name, phone targets, duration, result. Read-only.",
             Schema(("lines", "integer", "How many entries (default 30, max 200)", false)), false, (a, ct) =>
             {
@@ -207,6 +221,15 @@ public sealed class AiToolHost
     }
 
     // ---------------- nhìn màn hình ----------------
+    /// <summary>Kích thước ảnh gần nhất mà mô hình đã thấy của từng máy, để đổi pixel-trong-ảnh thành toạ độ màn hình.</summary>
+    readonly Dictionary<string, (int ImgW, int ImgH)> lastShot = [];
+
+    /// <summary>Ghi nhận ảnh vừa gửi cho mô hình (gọi từ <see cref="Look"/>; kiểm thử gọi trực tiếp).</summary>
+    internal void RememberShot(string deviceId, int imgW, int imgH)
+    {
+        if (imgW > 0 && imgH > 0) lastShot[deviceId] = (imgW, imgH);
+    }
+
     /// <summary>
     /// Chụp màn hình thật qua ADB rồi trả ảnh về cho mô hình. Ảnh chỉ đi tới nhà cung cấp mà người dùng đã cấu hình, và công
     /// cụ này là "nhạy cảm" nên mặc định phải có sự đồng ý — nội dung màn hình điện thoại là dữ liệu riêng tư.
@@ -232,6 +255,7 @@ public sealed class AiToolHost
                 var img = await AiVision.CaptureAsync(addr, AiVision.MaxWidth, ct).ConfigureAwait(false);
                 if (img == null) { lines.Add($"#{t.Num} {t.Name}: screencap returned no valid PNG"); continue; }
                 images.Add(img);
+                RememberShot(t.Id, img.Width, img.Height);
                 lines.Add($"#{t.Num} {t.Name}: {AiVision.Describe(img)}");
             }
             catch (OperationCanceledException) { throw; }
@@ -247,6 +271,47 @@ public sealed class AiToolHost
         return new AiToolResult(true,
             $"Captured {images.Count} screen(s):\n" + string.Join("\n", lines) + "\n\n" + caption,
             $"looked at {images.Count} phone screen(s)", images);
+    }
+
+    /// <summary>
+    /// Chạm đúng chỗ mô hình đã nhìn thấy. Toạ độ mô hình đưa là pixel trong ảnh chụp trước đó, nên phải đổi sang tỉ lệ
+    /// 0..1 của màn hình máy — làm sai bước này là chạm vào chỗ khác hoàn toàn, trên máy thật.
+    /// </summary>
+    async Task<AiToolResult> Tap(JsonObject a, CancellationToken ct)
+    {
+        var (hit, problem) = MatchOne(AllTargets(), S(a, "device"));
+        if (hit == null) return new AiToolResult(false, problem, "no target");
+        if (!lastShot.TryGetValue(hit.Id, out var shot))
+            return new AiToolResult(false,
+                $"I have no screenshot of #{hit.Num} yet, so pixel coordinates would be a guess. Call look on #{hit.Num} first, then give the position you see in that image.",
+                "no screenshot yet");
+
+        var x = D(a, "x");
+        var y = D(a, "y");
+        if (!AiVision.TryNormalize(x, y, shot.ImgW, shot.ImgH, out var nx, out var ny))
+            return new AiToolResult(false,
+                $"({x:0}, {y:0}) is outside the last screenshot of #{hit.Num}, which was {shot.ImgW}×{shot.ImgH} px. Give a position inside that image.",
+                "coordinates outside the screenshot");
+
+        var hold = Math.Clamp(I(a, "hold", 60), 0, 5000);
+        var hasTo = a.ContainsKey("toX") && a.ContainsKey("toY");
+        if (hasTo)
+        {
+            var tx = D(a, "toX");
+            var ty = D(a, "toY");
+            if (!AiVision.TryNormalize(tx, ty, shot.ImgW, shot.ImgH, out var ntx, out var nty))
+                return new AiToolResult(false, $"The swipe end ({tx:0}, {ty:0}) is outside the last screenshot of #{hit.Num}.", "swipe end outside the screenshot");
+            var ms = Math.Clamp(I(a, "ms", 300), 50, 5000);
+            var how = await host.SwipeAsync(hit.Id, nx, ny, ntx, nty, ms, ct).ConfigureAwait(false);
+            return new AiToolResult(true,
+                $"Swiped #{hit.Num} {hit.Name} from ({x:0}, {y:0}) to ({tx:0}, {ty:0}) in the {shot.ImgW}×{shot.ImgH} screenshot ({ms} ms, {how}). Call look again to check the result.",
+                $"swiped #{hit.Num} ({ms} ms)");
+        }
+
+        var mode = await host.TapAsync(hit.Id, nx, ny, hold, ct).ConfigureAwait(false);
+        return new AiToolResult(true,
+            $"Tapped #{hit.Num} {hit.Name} at ({x:0}, {y:0}) in the {shot.ImgW}×{shot.ImgH} screenshot = {ny * 100:0.0} % down the screen ({mode}). Call look again to verify what changed.",
+            $"tapped #{hit.Num} at ({x:0},{y:0})");
     }
 
     // ---------------- hiệu năng & chẩn đoán ----------------
@@ -308,6 +373,14 @@ public sealed class AiToolHost
         a[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : a[k] is JsonValue n && n.GetValueKind() == System.Text.Json.JsonValueKind.Number ? a[k]!.ToString() : def;
 
     static bool B(JsonObject a, string k) => a[k] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
+
+    static double D(JsonObject a, string k)
+    {
+        if (a[k] is not JsonValue v) return double.NaN;
+        if (v.TryGetValue<double>(out var d)) return d;
+        return double.TryParse(v.ToString(), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var p) ? p : double.NaN;
+    }
 
     static int I(JsonObject a, string k, int def)
     {

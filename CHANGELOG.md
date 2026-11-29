@@ -3,6 +3,49 @@
 All notable changes to ControlPhone. This file lists only work that is actually implemented and testable in this
 repository — no planned features are listed as done.
 
+## 3.34.0 — see, tap, verify
+
+3.33.0 gave the assistant eyes. Eyes without hands only move the problem: the model could describe the screen, and the user still
+had to click. This release closes the loop.
+
+```
+look   → screenshot, 1024 px wide          (what the model sees)
+tap    → x,y in THAT image's pixels        ("the blue button at 512,1138")
+       → TryNormalize → 0..1 of the screen
+       → scrcpy touch, or adb shell input tap
+look   → did it change?
+```
+
+### Why the coordinate space matters more than the tool
+
+A model talks in the image it was shown: 1024 × 2276. The phone is 1080 × 2400. Passing the raw number through would land the tap
+5 % off — on a real phone, that is a different button. So `tap` takes image pixels and `AiVision.TryNormalize` converts them, refusing
+anything outside the image, NaN, or an unknown size. And `tap` **refuses to run at all** until `look` has produced a screenshot for
+that phone, because a coordinate without a picture is a guess.
+
+### Two paths to the phone
+
+| Situation | Path |
+|---|---|
+| the phone has a live stream open | `ControlMessages.ActionDown/Move/Up` over scrcpy — instant, same as a real click |
+| no stream (phone idling in the grid, or the app just started) | `adb shell input tap x y` / `input swipe …`, resolution from `wm size` (cached) |
+
+Swiping interpolates 10 moves over the requested duration, which is what makes list-scrolling and drag gestures work rather than
+looking like a teleport. `hold` ≥ 500 ms becomes a long-press on both paths.
+
+### Verification — self-check 473 → 487
+
+| Check | Result |
+|---|---|
+| the middle of the screenshot is the middle of the screen | 0.500 / 0.500 |
+| corners | (0,0) → 0,0 · (1024,2276) → 1,1 |
+| outside the image | refused, **nothing is injected** |
+| unknown size / NaN | refused |
+| tap before look | refused with "call look first" |
+| after look | `tap t1 0.5000,0.5000` reached the device layer |
+| swipe | both points + duration reach the device layer |
+| unknown phone | refused |
+
 ## 3.33.0 — the assistant can see the screen
 
 Until now the assistant could tap, type and read text, but it was working blind: it could not see the phone. Every "the button is

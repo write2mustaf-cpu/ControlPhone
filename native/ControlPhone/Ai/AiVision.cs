@@ -87,6 +87,21 @@ public static class AiVision
         return await Task.Run(() => Prepare(png, maxWidth), ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Đổi một điểm trong ảnh (pixel) thành toạ độ chuẩn hoá 0..1 của màn hình máy. Trả về false nếu điểm nằm ngoài ảnh
+    /// hoặc kích thước ảnh vô lý — không bao giờ "đoán" một toạ độ để rồi chạm vào chỗ khác.
+    /// </summary>
+    public static bool TryNormalize(double x, double y, int imgW, int imgH, out double nx, out double ny)
+    {
+        nx = ny = 0;
+        if (imgW <= 0 || imgH <= 0) return false;
+        if (double.IsNaN(x) || double.IsNaN(y) || double.IsInfinity(x) || double.IsInfinity(y)) return false;
+        if (x < 0 || y < 0 || x > imgW || y > imgH) return false;
+        nx = Math.Clamp(x / imgW, 0, 1);
+        ny = Math.Clamp(y / imgH, 0, 1);
+        return true;
+    }
+
     /// <summary>Mô tả ngắn để hiện trong khung chat và trong sổ kiểm toán.</summary>
     public static string Describe(AiImage img) => $"image {img.Width}×{img.Height} {img.MediaType} ({img.Base64.Length / 1365:N0} KB)";
 }
