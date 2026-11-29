@@ -33,7 +33,7 @@ that phone, because a coordinate without a picture is a guess.
 Swiping interpolates 10 moves over the requested duration, which is what makes list-scrolling and drag gestures work rather than
 looking like a teleport. `hold` ≥ 500 ms becomes a long-press on both paths.
 
-### Verification — self-check 473 → 487
+### Verification — self-check 473 → 486
 
 | Check | Result |
 |---|---|
