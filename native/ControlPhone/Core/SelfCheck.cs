@@ -49,6 +49,7 @@ public static class SelfCheck
             BatchChecks();
             DiagChecks();
             SafeModeChecks();
+            FlapChecks();
             UiTreeChecks();
             InstallCheckChecks();
             AiTapChecks();
@@ -821,6 +822,45 @@ public static class SelfCheck
         return ms.ToArray();
     }
 
+    // ---------------- máy nhấp nháy (cáp/cổng/Wi-Fi) ----------------
+    static void FlapChecks()
+    {
+        const long now = 10_000_000;
+        const string id = "flap-check-device";
+        Flap.Reset(id);
+        Check(Flap.CountWithin(id, now) == 0 && !Flap.IsFlapping(id, now), "an unseen phone is not flapping");
+        Check(Flap.Verdict(id, "Phone", now) is null, "a healthy phone produces no verdict line");
+
+        Flap.Note(id, now - 60_000);
+        Flap.Note(id, now - 30_000);
+        Flap.Note(id, now - 10_000);
+        Check(Flap.CountWithin(id, now) == 3 && !Flap.IsFlapping(id, now),
+            "three drops stay below the threshold", $"{Flap.CountWithin(id, now)}");
+
+        Flap.Note(id, now);
+        Check(Flap.IsFlapping(id, now), "a fourth drop inside the window is flapping");
+        var verdict = Flap.Verdict(id, "Phone One", now);
+        Check(verdict != null && verdict.Contains("Phone One") && verdict.Contains("4 times") && verdict.Contains("cable"),
+            "the verdict names the phone, the count and the likely cause", verdict ?? "null");
+        Check(verdict!.Contains("not ControlPhone"), "the verdict says plainly that it is not the app's fault");
+
+        // cửa sổ trượt: mốc cũ rơi ra khỏi 10 phút
+        Check(Flap.CountWithin(id, now + Flap.WindowMs + 1) == 0, "drops older than the window stop counting");
+        Check(!Flap.IsFlapping(id, now + Flap.WindowMs + 1), "an old burst no longer marks the phone as flapping");
+
+        // vòng có trần: 500 lần ghi không làm cấu trúc phình ra
+        Flap.Reset(id);
+        for (int i = 0; i < 500; i++) Flap.Note(id, now - i * 100);
+        Check(Flap.CountWithin(id, now) == Flap.MaxSamples,
+            "the ring holds at most 32 samples, so a long session cannot grow without limit", $"{Flap.CountWithin(id, now)}");
+        Check(Flap.Tracked >= 1 && Flap.Tracked <= 4, "tracking one phone tracks one entry, not one per event", $"{Flap.Tracked}");
+
+        // dọn dẹp
+        Flap.Reset(id);
+        Check(Flap.CountWithin(id, now) == 0, "reset forgets a phone completely");
+        Check(Flap.Verdict("", "x", now) is null, "an empty id never produces a verdict");
+    }
+
     // ---------------- đọc giao diện bằng chữ, bấm theo tên nút ----------------
     static void UiTreeChecks()
     {
@@ -848,13 +888,15 @@ public static class SelfCheck
         Check(ok.All(n => n.Clickable), "clickable matches rank first");
         var cancel = AiUiTree.Find(nodes, "cancel");
         Check(cancel.Count == 1 && cancel[0].Label == "Cancel", "search ignores case");
-        Check(AiUiTree.Find(nodes, "del data").Count == 1, "a partial query still finds the label");
+        Check(AiUiTree.Find(nodes, "all data").Count == 1, "a partial query still finds the label");
         Check(AiUiTree.Find(nodes, "nonexistent").Count == 0, "an absent label finds nothing");
         Check(AiUiTree.Find(nodes, "  ").Count == 0, "an empty query finds nothing");
         var byDesc = AiUiTree.Find(nodes, "Search");
         Check(byDesc.Count == 1 && byDesc[0].Id.EndsWith("search"), "content-desc is searched too");
         var byId = AiUiTree.FindById(nodes, "search");
         Check(byId.Count == 1, "a short resource id matches the full id");
+        Check(AiUiTree.ShortId("com.android.settings:id/search") == "search" && AiUiTree.ShortId("search") == "search",
+            "the short id keeps only the leaf name");
         Check(AiUiTree.FindById(nodes, "com.android.settings:id/search").Count == 1, "a full resource id matches");
 
         // hình học

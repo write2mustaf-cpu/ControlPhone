@@ -75,7 +75,7 @@ npm run i18n:check                  # key coverage per language
 - New AI features must go through `AiToolHost` (schema + `Sensitive` flag) so the assistant stays auditable.
 - Tool output sent back to the model is truncated (`AiAgent.TruncateForModel`) and declared untrusted in the system
   prompt (rule 11) — keep both when touching the agent loop.
-- `--selfcheck` is the regression suite (523 checks as of 3.36.0): every new pure helper gets a `Check(...)` line, and
+- `--selfcheck` is the regression suite (535 checks as of 3.37.0): every new pure helper gets a `Check(...)` line, and
   CI runs it twice (build output + installed copy from the installer).
 
 ## "The app exits by itself" — read this first
@@ -104,6 +104,12 @@ in all three protocols — and drops them with an explicit note when the model h
 `AiClient` body builders emit `image_url` data URLs (OpenAI), `image` base64 blocks (Anthropic) and `inline_data` (Gemini) only
 when a message carries images; text-only turns keep the old plain-string shape. `AiMessage.Images` is `[JsonIgnore]`, so chats on
 disk never grow by megabytes of base64.
+
+## A flapping phone must be named, not debugged
+`Core/Flap` keeps a **32-slot ring per phone** and answers `IsFlapping` when there are 4+ drops in 10 minutes. `DeviceManager.GoOffline`
+is the only place that marks an offline device now (it records the drop and raises `RestartDelayMs` to 15 s once flapping), and
+`Diagnostics.ForDevice` reports flapping before any log rule — a loose cable masquerades as a frozen app, a dead stream and a broken
+decoder all at once. Keep the ring bounded: any per-device history in this app must have an explicit `Max…` constant and a check.
 
 ## Words beat pixels when you need exactness
 `Ai/AiUiTree` parses `uiautomator dump` XML into `Node(Text, Desc, Id, Cls, Clickable, bounds)`: zero-size nodes and the full-screen

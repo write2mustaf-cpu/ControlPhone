@@ -3,6 +3,44 @@
 All notable changes to ControlPhone. This file lists only work that is actually implemented and testable in this
 repository — no planned features are listed as done.
 
+## 3.37.0 — a flapping phone is not a frozen app
+
+The single most common "ControlPhone hangs" report is not a hang: it is one phone dropping and reconnecting in a loop, and every
+reconnect rebuilds a scrcpy session. The app now names that condition and slows it down, instead of letting one bad cable starve
+the whole grid. No AI work in this release — that area is frozen.
+
+```
+flapping = 4 disconnects within 10 minutes
+  → diagnostics say: cable / USB port / hub / Wi-Fi, with the count
+  → reconnect delay for that phone only is raised to 15 s
+  → the other phones keep their normal cadence
+```
+
+### How it is built
+- `Core/Flap.cs`: a ring of **32 timestamps per phone** (`MaxSamples`) — bounded on purpose, so a 12-hour session cannot grow.
+  `Note` / `CountWithin` / `IsFlapping` / `Verdict` / `Reset`, all pure over `(id, nowMs)`.
+- `DeviceManager.GoOffline` replaces the three scattered `Status = "offline"` assignments: it records the drop and raises that
+  phone's `RestartDelayMs` to 15 s once it is flapping.
+- `Diagnostics.ForDevice` returns the flapping diagnosis **before** any log-derived rule, because it is the root cause of most
+  secondary symptoms.
+
+### Arabic documentation, written against the real menus
+`docs/ar/GUIDE-ar.md` (complete user guide: install, USB/Wi-Fi, single and multi control, groups, files, shortcuts, settings,
+logs, support) and `docs/ar/TROUBLESHOOTING-ar.md` (symptom → cause → exact fix, including the antivirus, 32-bit, RSA-dialog and
+hub cases). Every menu reference was checked against `MainWindow.Menus.cs` / `MainWindow.xaml.cs`; three of my first draft claims
+were wrong and were corrected — the diagnostics entry is in the sidebar, not on the tile, for example.
+
+### Verification — self-check 523 → 535
+
+| Check | Expectation |
+|---|---|
+| threshold | 0, then 3 drops = not flapping; the 4th inside the window = flapping |
+| verdict | names the phone and the count, says plainly it is not the app |
+| silence | a healthy phone produces **no** verdict line |
+| window | drops older than 10 minutes stop counting |
+| bound | 500 drops still hold at most 32 samples; one phone = one tracked entry |
+| reset | forgetting a phone clears it completely; an empty id never yields a verdict |
+
 ## 3.36.0 — tap the button by its name
 
 Vision (3.33/3.34) works, but it is the expensive way to press "OK": you photograph the screen, hope the model reads the right

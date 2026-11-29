@@ -71,7 +71,18 @@ public static class Diagnostics
         return best;
     }
 
-    /// <summary>Chẩn đoán từ nhật ký còn trong bộ nhớ của một máy (300 dòng gần nhất).</summary>
-    public static Diagnosis? ForDevice(string id) =>
-        Analyse(DeviceLog.Tail(id, 300).Select(e => e.Text));
+    /// <summary>
+    /// Chẩn đoán từ nhật ký còn trong bộ nhớ của một máy (300 dòng gần nhất). Máy mất kết nối nhiều lần thì kết luận về
+    /// cáp/cổng/Wi-Fi được ưu tiên hơn mọi suy đoán khác, vì nó là nguyên nhân gốc của phần lớn "treo" trông giống lỗi app.
+    /// </summary>
+    public static Diagnosis? ForDevice(string id)
+    {
+        if (Flap.IsFlapping(id, Environment.TickCount64))
+            return new Diagnosis("flapping", "warn",
+                $"This phone lost the connection {Flap.CountWithin(id, Environment.TickCount64)} times in the last " +
+                $"{Flap.WindowMs / 60_000} minutes — the cable, USB port/hub or Wi-Fi link is unstable.",
+                "Use another USB port (no unpowered hub) and another cable, or move the phone to a stable Wi-Fi. Reconnects for this phone are slowed down automatically.",
+                true, Flap.CountWithin(id, Environment.TickCount64));
+        return Analyse(DeviceLog.Tail(id, 300).Select(e => e.Text));
+    }
 }

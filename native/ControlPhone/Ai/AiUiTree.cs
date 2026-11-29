@@ -31,8 +31,9 @@ public static class AiUiTree
         try { doc = XDocument.Parse(xml); }
         catch
         {
-            // dump bị cắt giữa dòng (màn hình đang chuyển động) — cứu những nút còn nguyên
-            try { doc = XDocument.Parse(xml.TrimEnd() + "</hierarchy>"); } catch { return nodes; }
+            var repaired = Repair(xml);
+            if (repaired == null) return nodes;
+            try { doc = XDocument.Parse(repaired); } catch { return nodes; }
         }
         foreach (var e in doc.Descendants("node"))
         {
@@ -63,6 +64,33 @@ public static class AiUiTree
     }
 
     /// <summary>
+    /// Sửa bản dump bị cắt giữa lúc đang ghi: giữ phần đã hoàn chỉnh, rồi đóng lại các thẻ còn mở. Nhờ vậy một lần đọc
+    /// trúng lúc màn hình đang chuyển động vẫn dùng được, thay vì trả về "màn hình trống" và làm mô hình bấm mò.
+    /// </summary>
+    static string? Repair(string xml)
+    {
+        var boundary = Math.Max(xml.LastIndexOf("/>", StringComparison.Ordinal), xml.LastIndexOf("</node>", StringComparison.Ordinal));
+        var head = boundary < 0 ? xml : xml[..(boundary + (xml[boundary] == '/' ? 2 : 7))];
+        // thẻ đang viết dở (chưa có '>') → tự đóng nó, như thể dump đã hoàn tất phần tử đó
+        if (head.LastIndexOf('<') > head.LastIndexOf('>')) head += "/>";
+        var open = 0;
+        foreach (Match m in Regex.Matches(head, @"</node>|<node\b[^>]*>"))
+            open += m.Value.StartsWith("</", StringComparison.Ordinal) ? -1 : m.Value.EndsWith("/>", StringComparison.Ordinal) ? 0 : 1;
+        if (open < 0) return null;
+        return head + string.Concat(Enumerable.Repeat("</node>", open)) + "</hierarchy>";
+    }
+
+    /// <summary>Cắt id tài nguyên về tên ngắn nhất: <c>com.a:id/search</c> → <c>search</c>.</summary>
+    public static string ShortId(string id)
+    {
+        var s = id ?? "";
+        var colon = s.LastIndexOf(':');
+        if (colon >= 0) s = s[(colon + 1)..];
+        var slash = s.LastIndexOf('/');
+        return slash >= 0 ? s[(slash + 1)..] : s;
+    }
+
+    /// <summary>
     /// Tìm phần tử theo chữ: khớp chính xác trước, rồi khớp một phần. Trả về tất cả ứng viên tốt nhất để người gọi tự
     /// quyết định (một kết quả = bấm; nhiều = hỏi lại, không đoán bừa).
     /// </summary>
@@ -81,7 +109,7 @@ public static class AiUiTree
     {
         var q = (id ?? "").Trim();
         if (q.Length == 0) return [];
-        return Rank(nodes.Where(n => Eq(n.Id, q) || (n.Id.Contains(':') && Eq(n.Id[(n.Id.IndexOf(':') + 1)..], q))).ToList());
+        return Rank(nodes.Where(n => Eq(n.Id, q) || Eq(ShortId(n.Id), ShortId(q))).ToList());
     }
 
     /// <summary>Nút bấm được lên trước, rồi tới phần tử nhỏ hơn (thường là nút thật, không phải khung chứa).</summary>

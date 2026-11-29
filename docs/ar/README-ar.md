@@ -261,3 +261,13 @@ ControlPhone-Setup-v3.0.1-win64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DI
 شغّل `ControlPhone.exe --selfcheck` في الطرفية: يفحص الترجمة وRTL، تشفير DPAPI، تخزين المزودين، بروتوكولات
 المزودين الثلاثة، سجل الأدوات، وبيانات الدعم، ويطبع PASS/FAIL ويعيد رمز خطأ عند الفشل. سير عمل GitHub يشغّل
 الفحص نفسه على Windows قبل نشر الإصدار.
+
+---
+
+## أدلة إضافية
+
+| الدليل | المحتوى |
+|---|---|
+| [GUIDE-ar.md](GUIDE-ar.md) | الدليل الكامل: التثبيت، التوصيل، التحكم الفردي والجماعي، المجموعات، الملفات، الاختصارات، الإعدادات، التشخيص، الدعم |
+| [TROUBLESHOOTING-ar.md](TROUBLESHOOTING-ar.md) | جدول الأعطال الشائعة: العَرَض ← السبب ← الحل الدقيق |
+| [WINDOWS-INSTALL.md](../WINDOWS-INSTALL.md) | تفاصيل التثبيت والتحقق (بالإنجليزية) |
