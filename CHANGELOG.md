@@ -43,7 +43,7 @@ an audit log must never break a conversation. The new `read_ai_audit` tool shows
 `AiAudit.Clear()` deletes both files when the user asks.
 
 ### Verification
-- Self-check 415 → **440** (16 router checks, 9 audit checks).
+- Self-check 415 → **442** (16 router checks, 9 audit checks).
 - Both classes also ran in a Linux harness, **26/26**.
 - No new user-facing strings: the fallback status is a machine token, like `thinking` / `continuing`.
 
