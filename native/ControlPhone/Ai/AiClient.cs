@@ -111,7 +111,19 @@ public static class AiClient
                     o["content"] = m.Content;
                     break;
                 default:
-                    o["content"] = m.Content;
+                    if (m.Images is { Count: > 0 } imgs)
+                    {
+                        var parts = new JsonArray();
+                        if (!string.IsNullOrEmpty(m.Content)) parts.Add(new JsonObject { ["type"] = "text", ["text"] = m.Content });
+                        foreach (var img in imgs)
+                            parts.Add(new JsonObject
+                            {
+                                ["type"] = "image_url",
+                                ["image_url"] = new JsonObject { ["url"] = $"data:{img.MediaType};base64,{img.Base64}" },
+                            });
+                        o["content"] = parts;
+                    }
+                    else o["content"] = m.Content;
                     break;
             }
             arr.Add(o);
@@ -166,6 +178,11 @@ public static class AiClient
             else
             {
                 if (!string.IsNullOrEmpty(m.Content)) parts.Add(new JsonObject { ["text"] = m.Content });
+                foreach (var img in m.Images ?? [])
+                    parts.Add(new JsonObject
+                    {
+                        ["inline_data"] = new JsonObject { ["mime_type"] = img.MediaType, ["data"] = img.Base64 },
+                    });
                 foreach (var c in m.ToolCalls ?? [])
                     parts.Add(new JsonObject
                     {
@@ -226,6 +243,17 @@ public static class AiClient
             else
             {
                 if (!string.IsNullOrEmpty(m.Content)) blocks.Add(new JsonObject { ["type"] = "text", ["text"] = m.Content });
+                foreach (var img in m.Images ?? [])
+                    blocks.Add(new JsonObject
+                    {
+                        ["type"] = "image",
+                        ["source"] = new JsonObject
+                        {
+                            ["type"] = "base64",
+                            ["media_type"] = img.MediaType,
+                            ["data"] = img.Base64,
+                        },
+                    });
                 foreach (var c in m.ToolCalls ?? [])
                     blocks.Add(new JsonObject
                     {

@@ -49,6 +49,7 @@ public static class SelfCheck
             BatchChecks();
             DiagChecks();
             SafeModeChecks();
+            AiVisionChecks();
             AiRetryChecks();
             AiRouterChecks();
             AiAuditChecks();
@@ -333,6 +334,7 @@ public static class SelfCheck
         public string ApplySetting(string key, string value) => key is "thumbFps" or "theme" ? "OK" : "ERR unknown setting: " + key;
         public string SetQuality(string id, int maxSize, int fps, int kbps) => $"#{id} {maxSize}p/{fps}fps/{kbps}kbps";
         public Task<string> RunBatchAsync(string op, List<string> ids, Dictionary<string, object?> args, CancellationToken ct) => Task.FromResult("1 ok");
+        public string? AdbAddress(string id) => id == "d1" ? "emulator-5554" : null;
         public void OpenViewer(string id) { }
         public void OpenSupport() { }
         public void OpenAiSettings() { }
@@ -732,6 +734,74 @@ public static class SelfCheck
             "a stream that broke before any text still falls back to the plain call");
         Check(new Ai.AiReply { Text = "x", Incomplete = true }.Incomplete && new Ai.AiReply { Text = "x" }.Ok,
             "a complete reply is not marked incomplete");
+    }
+
+    // ---------------- nhìn màn hình bằng mô hình thị giác ----------------
+    static void AiVisionChecks()
+    {
+        // kích thước: giữ tỉ lệ, không phóng to
+        Check(AiVision.Fit(1080, 2400) == (1024, 2276), "a tall phone screenshot is scaled to 1024 wide",
+            AiVision.Fit(1080, 2400).ToString());
+        Check(AiVision.Fit(800, 600) == (800, 600), "a small screen is never upscaled");
+        Check(AiVision.Fit(0, 100) == (0, 0) && AiVision.Fit(100, 0) == (0, 0), "a zero dimension is refused");
+        Check(AiVision.Fit(2160, 1080, 512) == (512, 256), "the max width is honoured and the aspect kept");
+
+        // khả năng thị giác theo model
+        Check(AiVision.Supports(AiProviderKind.Gemini, "gemini-2.5-flash"), "Gemini sees images");
+        Check(AiVision.Supports(AiProviderKind.Anthropic, "claude-sonnet-4-5"), "Claude sees images");
+        Check(AiVision.Supports(AiProviderKind.OpenAi, "gpt-4o-mini"), "gpt-4o sees images");
+        Check(!AiVision.Supports(AiProviderKind.OpenAi, "gpt-3.5-turbo"), "gpt-3.5 is text only");
+        Check(AiVision.Supports(AiProviderKind.OpenAiCompatible, "qwen2.5-vl-7b"), "an OpenAI-compatible vision model is recognised");
+        Check(!AiVision.Supports(AiProviderKind.OpenAiCompatible, "deepseek-chat"), "deepseek-chat is text only");
+        Check(!AiVision.Supports(AiProviderKind.OpenAiCompatible, ""), "an empty model name is never assumed to see");
+
+        // ảnh thật: PNG 1x1 → JPEG base64 (dùng encoder của WPF, chạy được trong ứng dụng)
+        var png = OnePixelPng();
+        var img = AiVision.Prepare(png, 1024);
+        var bytes = Convert.FromBase64String(img.Base64);
+        Check(img.MediaType == "image/jpeg" && bytes.Length > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8,
+            "the screenshot is re-encoded as JPEG", AiVision.Describe(img));
+        Check(img.Width == 1 && img.Height == 1, "the reported size matches the image");
+        Check(!img.Base64.Contains("data:"), "base64 carries no data: prefix");
+
+        // ba giao thức đều nhận được ảnh
+        var shot = new AiImage("image/jpeg", "QUJD", 1, 1);
+        var history = new List<AiMessage>
+        {
+            new() { Role = "system", Content = "rules" },
+            new() { Role = "user", Content = "what is on screen?", Images = [shot] },
+        };
+        var openai = AiClient.BuildChat(Provider(AiProviderKind.OpenAi, "gpt-4o-mini"), "k", history, []).Body;
+        Check(openai.Contains("image_url") && openai.Contains("data:image/jpeg;base64,QUJD"),
+            "OpenAI gets image_url with a data URL");
+        var anthropic = AiClient.BuildChat(Provider(AiProviderKind.Anthropic, "claude-sonnet-4-5"), "k", history, []).Body;
+        Check(anthropic.Contains("\"type\":\"image\"") && anthropic.Contains("\"media_type\":\"image/jpeg\""),
+            "Anthropic gets a base64 image block");
+        var gemini = AiClient.BuildChat(Provider(AiProviderKind.Gemini, "gemini-2.5-flash"), "k", history, []).Body;
+        Check(gemini.Contains("inline_data") && gemini.Contains("mime_type"), "Gemini gets inline_data");
+
+        // lượt không có ảnh vẫn là chuỗi đơn giản (không đổi hình dạng cũ)
+        var textOnly = AiClient.BuildChat(Provider(AiProviderKind.OpenAi, "gpt-4o-mini"), "k",
+            [new AiMessage { Role = "user", Content = "hi" }], []).Body;
+        Check(textOnly.Contains("\"content\":\"hi\""), "a text-only turn keeps the plain string form");
+    }
+
+    static AiProvider Provider(AiProviderKind kind, string model) => new()
+    {
+        Kind = kind, Model = model, BaseUrl = "https://example.com/v1", KeyProtected = "x",
+    };
+
+    /// <summary>PNG 1×1 hợp lệ, để kiểm tra đường nén ảnh thật mà không cần điện thoại.</summary>
+    static byte[] OnePixelPng()
+    {
+        var bmp = new System.Windows.Media.Imaging.WriteableBitmap(1, 1, 96, 96,
+            System.Windows.Media.PixelFormats.Bgra32, null);
+        bmp.WritePixels(new System.Windows.Int32Rect(0, 0, 1, 1), new byte[] { 0x30, 0x60, 0x90, 0xFF }, 4, 0);
+        var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+        using var ms = new System.IO.MemoryStream();
+        enc.Save(ms);
+        return ms.ToArray();
     }
 
     // ---------------- thử lại khi nhà cung cấp AI báo lỗi tạm thời ----------------

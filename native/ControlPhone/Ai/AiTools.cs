@@ -25,6 +25,8 @@ public interface IAiHost
     string SetQuality(string id, int maxSize, int fps, int kbps);
     /// <summary>Chạy thao tác hàng loạt và chờ xong; trả về bảng kết quả từng máy.</summary>
     Task<string> RunBatchAsync(string op, List<string> ids, Dictionary<string, object?> args, CancellationToken ct);
+    /// <summary>Địa chỉ ADB đang dùng của một máy (serial USB hoặc ip:port) — null nếu máy không sẵn sàng.</summary>
+    string? AdbAddress(string id);
     void OpenViewer(string id);
     void OpenSupport();
     void OpenAiSettings();
@@ -34,7 +36,7 @@ public interface IAiHost
     void Toast(string message, string kind = "");
 }
 
-public sealed record AiToolResult(bool Ok, string Content, string Summary);
+public sealed record AiToolResult(bool Ok, string Content, string Summary, IReadOnlyList<AiImage>? Images = null);
 
 /// <summary>Sổ đăng ký công cụ: mô tả (JSON Schema) + cách chạy trên các máy đã chọn.</summary>
 public sealed class AiToolHost
@@ -169,6 +171,10 @@ public sealed class AiToolHost
                    ("kbps", "integer", "Video bitrate in kbps (30-20000; 0 = keep)", false)), true,
             (a, ct) => Task.FromResult(SetQuality(a))),
 
+        new("look", "Take a screenshot of one or more phones, downscale it and actually LOOK at it with a vision model: read the UI, find buttons and text, then decide the next tap. Use it whenever the user describes something on screen or a step failed and you need to see why.",
+            Schema(("devices", "array", DeviceArg, false), ("question", "string", "What to check on the screen (optional)", false)), true,
+            (a, ct) => Look(a, ct)),
+
         new("read_ai_audit", "Read the audit log of what the AI actually executed: tool name, phone targets, duration, result. Read-only.",
             Schema(("lines", "integer", "How many entries (default 30, max 200)", false)), false, (a, ct) =>
             {
@@ -198,6 +204,49 @@ public sealed class AiToolHost
         try { return await def.Run(args, ct).ConfigureAwait(false); }
         catch (OperationCanceledException) { return new AiToolResult(false, "Stopped by the user.", "stopped"); }
         catch (Exception e) { return new AiToolResult(false, e.Message, "error: " + e.Message); }
+    }
+
+    // ---------------- nhìn màn hình ----------------
+    /// <summary>
+    /// Chụp màn hình thật qua ADB rồi trả ảnh về cho mô hình. Ảnh chỉ đi tới nhà cung cấp mà người dùng đã cấu hình, và công
+    /// cụ này là "nhạy cảm" nên mặc định phải có sự đồng ý — nội dung màn hình điện thoại là dữ liệu riêng tư.
+    /// </summary>
+    async Task<AiToolResult> Look(JsonObject a, CancellationToken ct)
+    {
+        var targets = Targets(a);
+        if (targets.Count == 0) return new AiToolResult(false, NoTargets(), "no target");
+        if (targets.Count > AiVision.MaxImagesPerTurn)
+            return new AiToolResult(false,
+                $"Too many phones in one look ({targets.Count}). Ask for at most {AiVision.MaxImagesPerTurn} at a time — one image per phone.",
+                "too many phones");
+
+        var images = new List<AiImage>();
+        var lines = new List<string>();
+        foreach (var t in targets)
+        {
+            ct.ThrowIfCancellationRequested();
+            var addr = host.AdbAddress(t.Id);
+            if (addr == null) { lines.Add($"#{t.Num} {t.Name}: not ready (no ADB address) — nothing captured"); continue; }
+            try
+            {
+                var img = await AiVision.CaptureAsync(addr, AiVision.MaxWidth, ct).ConfigureAwait(false);
+                if (img == null) { lines.Add($"#{t.Num} {t.Name}: screencap returned no valid PNG"); continue; }
+                images.Add(img);
+                lines.Add($"#{t.Num} {t.Name}: {AiVision.Describe(img)}");
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception e) { lines.Add($"#{t.Num} {t.Name}: capture failed — {e.Message}"); }
+        }
+
+        if (images.Count == 0)
+            return new AiToolResult(false, "No screenshot could be captured:\n" + string.Join("\n", lines), "capture failed");
+
+        var question = S(a, "question");
+        var caption = "Screenshot from ControlPhone" + (question != "" ? $" — question: {question}" : "") +
+                      ". Read the screen: what app is open, what is visible, which buttons and labels you can see.";
+        return new AiToolResult(true,
+            $"Captured {images.Count} screen(s):\n" + string.Join("\n", lines) + "\n\n" + caption,
+            $"looked at {images.Count} phone screen(s)", images);
     }
 
     // ---------------- hiệu năng & chẩn đoán ----------------

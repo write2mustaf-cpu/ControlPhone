@@ -145,6 +145,25 @@ public sealed class AiAgent(AiToolHost tools)
                     result.Ok, sw.ElapsedMilliseconds, result.Summary);
                 Emit(new AiEvent(AiEventKind.ToolEnd, spec.Name, call, result, result.Ok));
                 chat.Messages.Add(ToolMessage(call, result));
+
+                // Ảnh không đi kèm được trong lượt "tool" ở giao thức OpenAI, nên chúng được gửi ở lượt người dùng kế tiếp —
+                // cách duy nhất hợp lệ ở cả ba giao thức. Mô hình không có thị giác thì bỏ ảnh và nói rõ, thay vì gửi vào
+                // nơi chắc chắn từ chối.
+                if (result.Images is { Count: > 0 } shots)
+                {
+                    var vision = AiVision.Supports(provider);
+                    chat.Messages.Add(new AiMessage
+                    {
+                        Role = "user",
+                        Content = vision
+                            ? result.Content
+                            : result.Content + "\n\n(The images were not attached: this model has no vision. Switch to a vision model to see the screens.)",
+                        Images = vision ? shots.ToList() : null,
+                    });
+                    Emit(new AiEvent(AiEventKind.Status, vision
+                        ? $"sending {shots.Count} screenshot(s) to {provider.Model}"
+                        : $"{provider.Model} cannot see images"));
+                }
             }
         }
 
