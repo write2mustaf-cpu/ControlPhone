@@ -968,4 +968,10 @@ export default {
   "Đã xuất {0} máy": "Exported {0} phones",
   "Đã áp mẫu {0} cho {1} máy": "Applied preset {0} to {1} phones",
   "Đã đạt giới hạn {0} mẫu — xoá bớt trước": "The {0}-preset limit is reached — delete some first",
+  "Dừng ghi hình #{0}": "Stop recording #{0}",
+  "Ghi hình #{0} ra MP4": "Record #{0} to MP4",
+  "Máy chưa sẵn sàng để ghi": "This phone is not ready to record",
+  "Đang ghi {0} → {1}": "Recording {0} → {1}",
+  "Đã dừng ghi nhưng chưa kịp có khung hình nào": "Recording stopped before a single frame arrived",
+  "Đã lưu bản ghi: {0}": "Recording saved: {0}",
 };

@@ -75,7 +75,7 @@ npm run i18n:check                  # key coverage per language
 - New AI features must go through `AiToolHost` (schema + `Sensitive` flag) so the assistant stays auditable.
 - Tool output sent back to the model is truncated (`AiAgent.TruncateForModel`) and declared untrusted in the system
   prompt (rule 11) — keep both when touching the agent loop.
-- `--selfcheck` is the regression suite (589 checks as of 3.39.0): every new pure helper gets a `Check(...)` line, and
+- `--selfcheck` is the regression suite (609 checks as of 3.40.0): every new pure helper gets a `Check(...)` line, and
   CI runs it twice (build output + installed copy from the installer).
 
 ## "The app exits by itself" — read this first
@@ -104,6 +104,12 @@ in all three protocols — and drops them with an explicit note when the model h
 `AiClient` body builders emit `image_url` data URLs (OpenAI), `image` base64 blocks (Anthropic) and `inline_data` (Gemini) only
 when a message carries images; text-only turns keep the old plain-string shape. `AiMessage.Images` is `[JsonIgnore]`, so chats on
 disk never grow by megabytes of base64.
+
+## Recording is managed MP4, and ffprobe is the test
+The package ships `avcodec`/`avutil` only — there is no `avformat` and no `ffmpeg.exe`, so recording is `Video/Mp4Writer.cs`
+plus `Video/Avcc.cs`. Verify with `ffmpeg`/`ffprobe` on Linux: synthesize H.264 (`-f lavfi -i testsrc2 … -bsf:v h264_mp4toannexb
+-f h264`), split it into access-unit packets, feed the real `ScreenRecorder`, then require exact `nb_read_frames`, resolution and
+duration. Clamping non-monotonic PTS breaks B-frames — that is why `ctts` exists.
 
 ## Native handles have no second chance
 `H264Decoder` wraps `avcodec` allocations and has **no finalizer**: a dropped reference leaks native memory silently, and the

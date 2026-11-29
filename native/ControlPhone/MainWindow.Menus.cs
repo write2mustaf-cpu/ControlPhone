@@ -157,6 +157,21 @@ public partial class MainWindow
         Ui.ShowMenu(items);
     }
 
+    /// <summary>Bật/tắt ghi hình cho một máy; nói rõ tệp nằm ở đâu và đã ghi được bao nhiêu khung.</summary>
+    void ToggleRecord(PhoneDevice d)
+    {
+        if (d.IsRecording)
+        {
+            var path = manager.StopRecording(d);
+            if (path == null) Ui.Toast(T("Đã dừng ghi nhưng chưa kịp có khung hình nào"), "warn");
+            else Ui.Toast(T("Đã lưu bản ghi: {0}", path), "", 8000);
+            return;
+        }
+        var target = manager.StartRecording(d);
+        if (target == null) { Ui.Toast(T("Máy chưa sẵn sàng để ghi"), "err"); return; }
+        Ui.Toast(T("Đang ghi {0} → {1}", manager.LabelOf(d), target), "", 6000);
+    }
+
     void TileMenu(PhoneDevice d)
     {
         if (d.Pending) { Ui.ShowMenu([new MenuSpec(d.Error != "" ? d.Error : d.Status, "info", null)]); return; }
@@ -189,6 +204,9 @@ public partial class MainWindow
             new(T("Cài APK") + n + "…", "package", () => PickApks(ids)),
             new(T("Nhập tệp vào máy") + n + "…", "upload", () => DlgPush(null, ids)),
             new("Xuất tệp ra máy tính…", "download", () => DlgFiles(d)),
+            d.IsRecording
+                ? new(T("Dừng ghi hình #{0}", d.Num), "stop", () => ToggleRecord(d))
+                : new(T("Ghi hình #{0} ra MP4", d.Num), "record", () => ToggleRecord(d)),
             new(T("Lệnh ADB") + n + "  ▸", "terminal", () => Dispatcher.BeginInvoke(() => AdbMenu(d))),
             new(T("Mở cài đặt mạng") + n, "wifi", () => ShellOn("am start -a android.settings.WIRELESS_SETTINGS 2>&1 | tail -1", "Cài đặt mạng")),
             new(T("Mở Cài đặt") + n, "settings", () => ShellOn("am start -a android.settings.SETTINGS 2>&1 | tail -1", "Cài đặt")),
