@@ -49,6 +49,7 @@ public static class SelfCheck
             BatchChecks();
             DiagChecks();
             SafeModeChecks();
+            InstallCheckChecks();
             AiTapChecks();
             AiVisionChecks();
             AiRetryChecks();
@@ -815,6 +816,48 @@ public static class SelfCheck
         using var ms = new System.IO.MemoryStream();
         enc.Save(ms);
         return ms.ToArray();
+    }
+
+    // ---------------- kiểm tra bản cài (--verify / --repair) ----------------
+    static void InstallCheckChecks()
+    {
+        var root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cp-install-probe-" + Guid.NewGuid().ToString("n")[..8]);
+        try
+        {
+            System.IO.Directory.CreateDirectory(root);
+            // thư mục trống: mọi tệp bắt buộc phải được báo thiếu, không được ném ngoại lệ
+            var empty = InstallCheck.Verify(root);
+            Check(empty.Count(i => !i.Ok) >= InstallCheck.Required.Length,
+                "an empty folder fails every required file", $"{empty.Count(i => i.Ok)} ok / {empty.Count} items");
+            Check(InstallCheck.ExitCode(empty) == 2, "a missing required file gives exit code 2");
+            Check(InstallCheck.Report(empty, root).Contains("NOT USABLE"), "the report says the copy is not usable");
+
+            // tạo đủ tệp: bắt buộc + chức năng phải qua
+            foreach (var rel in InstallCheck.Required.Concat(InstallCheck.Functional))
+            {
+                var path = System.IO.Path.Combine(root, rel);
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+                System.IO.File.WriteAllText(path, "x");
+            }
+            var full = InstallCheck.Verify(root);
+            Check(InstallCheck.ExitCode(full) == 0, "a complete folder passes");
+            Check(InstallCheck.Report(full, root).Contains("PASS"), "the report says PASS", InstallCheck.Report(full, root).Split('\n')[^2].Trim());
+
+            // tệp rỗng bị coi là hỏng (tải dở, trình diệt virus cắt bớt)
+            System.IO.File.WriteAllText(System.IO.Path.Combine(root, "ControlPhone.dll"), "");
+            var damaged = InstallCheck.Verify(root);
+            Check(damaged.Any(i => i.Name == "ControlPhone.dll" && !i.Ok && i.Detail.Contains("empty")),
+                "an empty file is reported as damaged, not as present");
+
+            // --repair tạo lại đúng thư mục còn thiếu và không đụng dữ liệu
+            var made = InstallCheck.Repair();
+            Check(InstallCheck.Repair().Count == 0, "a second repair has nothing left to create", string.Join("; ", made));
+            Check(System.IO.Directory.Exists(Store.DataDir), "the data folder exists after repair");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(root, true); } catch { }
+        }
     }
 
     // ---------------- nhìn rồi chạm ----------------

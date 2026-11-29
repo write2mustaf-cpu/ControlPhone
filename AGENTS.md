@@ -75,7 +75,7 @@ npm run i18n:check                  # key coverage per language
 - New AI features must go through `AiToolHost` (schema + `Sensitive` flag) so the assistant stays auditable.
 - Tool output sent back to the model is truncated (`AiAgent.TruncateForModel`) and declared untrusted in the system
   prompt (rule 11) — keep both when touching the agent loop.
-- `--selfcheck` is the regression suite (486 checks as of 3.34.0): every new pure helper gets a `Check(...)` line, and
+- `--selfcheck` is the regression suite (492 checks as of 3.35.0): every new pure helper gets a `Check(...)` line, and
   CI runs it twice (build output + installed copy from the installer).
 
 ## "The app exits by itself" — read this first
@@ -104,6 +104,19 @@ in all three protocols — and drops them with an explicit note when the model h
 `AiClient` body builders emit `image_url` data URLs (OpenAI), `image` base64 blocks (Anthropic) and `inline_data` (Gemini) only
 when a message carries images; text-only turns keep the old plain-string shape. `AiMessage.Images` is `[JsonIgnore]`, so chats on
 disk never grow by megabytes of base64.
+
+## The installer must never fail silently
+`Core/InstallCheck` verifies a copy of the program: `Required` files (`ControlPhone.exe`, `ControlPhone.dll`, `lang/en.js`,
+`lang/ar.js`) decide usability, `Functional` files (`scrcpy/adb.exe`, `scrcpy/scrcpy-server`, two docs) only warn, then it
+probes write access on `data\` and `logs\` and the free space on that volume (`MinFreeBytes`). An empty file counts as damaged,
+not present. `--verify` prints the report, writes `logs/install-check.txt` and exits 2 when a required file is missing; `--repair`
+recreates the folders and never touches user files.
+`packaging/ControlPhone.iss` sets `SetupLogging=yes`, `UsePreviousAppDir/Tasks/Language/Group/SetupType`, `CloseApplications`,
+and in `[Code]`: refuses 32-bit Windows with a plain message, and after install checks that `ControlPhone.exe` exists and has a
+readable version — otherwise it names antivirus quarantine and prints the setup log path. Uninstall keeps `data\` (only `logs\`
+and `*.tmp` are removed) and clears a `ControlPhone` Run value if one exists.
+CI proves the whole lifecycle on `windows-latest`: clean install → `--verify` → `--selfcheck` → seed `data\user-marker.txt` →
+install over it (version check + marker survives) → uninstall (exe gone, marker kept) → reinstall → `--verify` again.
 
 ## Seeing is not enough without touching
 `tap` closes the loop: the model reads a screenshot, names a pixel in **that image**, and `AiToolHost` converts it with

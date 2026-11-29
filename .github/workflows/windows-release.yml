@@ -105,30 +105,65 @@ jobs:
           $setup = Get-ChildItem "dist/${{ steps.ver.outputs.setup }}.exe"
           Write-Host ("{0} = {1} MB" -f $setup.Name, [math]::Round($setup.Length / 1MB, 1))
 
-      - name: Installer smoke test (silent install -> selfcheck -> uninstall)
+      - name: Installer smoke test (install -> verify -> upgrade -> data kept -> uninstall -> reinstall)
         shell: pwsh
         run: |
           $setup = (Get-Item "dist/${{ steps.ver.outputs.setup }}.exe").FullName
           $dir = Join-Path $env:RUNNER_TEMP 'cp-install'
-          $log = Join-Path $env:RUNNER_TEMP 'cp-install.log'
-          Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir","/LOG=$log" -Wait
-          if (-not (Test-Path (Join-Path $dir 'ControlPhone.exe'))) {
-            if (Test-Path $log) { Get-Content $log -Tail 40 }
-            throw "installer did not place ControlPhone.exe in $dir"
+          $log1 = Join-Path $env:RUNNER_TEMP 'cp-install-1.log'
+          $log2 = Join-Path $env:RUNNER_TEMP 'cp-install-2.log'
+          $exe = Join-Path $dir 'ControlPhone.exe'
+          function Dump-Log($p) { if (Test-Path $p) { Get-Content $p -Tail 60 } }
+
+          # 1. cài sạch
+          Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir","/LOG=$log1" -Wait
+          if (-not (Test-Path $exe)) { Dump-Log $log1; throw "clean install did not place ControlPhone.exe in $dir" }
+          foreach ($f in 'lang\ar.js','lang\en.js','scrcpy\adb.exe','scrcpy\scrcpy-server','docs\AI-ASSISTANT.md','docs\WINDOWS-INSTALL.md') {
+            if (-not (Test-Path (Join-Path $dir $f))) { Dump-Log $log1; throw "installed copy is missing $f" }
           }
-          foreach ($f in 'lang\ar.js','scrcpy\adb.exe','scrcpy\scrcpy-server','docs\AI-ASSISTANT.md') {
-            if (-not (Test-Path (Join-Path $dir $f))) { throw "installed copy is missing $f" }
-          }
-          Write-Host "installed files present"
-          $p = Start-Process -FilePath (Join-Path $dir 'ControlPhone.exe') -ArgumentList '--selfcheck' -NoNewWindow -Wait -PassThru
+          Write-Host "clean install: files present"
+
+          # 2. bản đã cài tự kiểm tra chính nó (--verify) — đúng thứ người dùng có thể chạy
+          $v = Start-Process -FilePath $exe -ArgumentList '--verify' -NoNewWindow -Wait -PassThru
+          if ($v.ExitCode -ne 0) { throw "--verify failed on the installed copy ($($v.ExitCode))" }
+          Write-Host "installed copy verified itself"
+
+          # 3. tự kiểm tra đầy đủ từ bản đã cài
+          $p = Start-Process -FilePath $exe -ArgumentList '--selfcheck' -NoNewWindow -Wait -PassThru
           $sclog = Join-Path $env:TEMP 'controlphone-selfcheck.log'
           if (Test-Path $sclog) { Get-Content $sclog -Encoding utf8 | Select-String 'FAIL|passed,' }
           if ($p.ExitCode -ne 0) { throw "selfcheck from the installed copy failed ($($p.ExitCode))" }
+
+          # 4. dữ liệu người dùng có trước khi nâng cấp
+          $data = Join-Path $dir 'data'
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $marker = Join-Path $data 'user-marker.txt'
+          Set-Content -Path $marker -Value 'keep me' -Encoding utf8
+
+          # 5. cài đè: phải im lặng, không hỏi, không xoá dữ liệu
+          Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$log2" -Wait
+          if (-not (Test-Path $exe)) { Dump-Log $log2; throw "upgrade left no ControlPhone.exe" }
+          $ver = (Get-Item $exe).VersionInfo.FileVersion
+          if (-not $ver.StartsWith("${{ steps.ver.outputs.version }}")) { throw "after upgrade the exe version is $ver, expected ${{ steps.ver.outputs.version }}" }
+          if (-not (Test-Path $marker)) { throw "upgrade deleted the user data folder" }
+          Write-Host "upgrade over an existing install: $ver, user data intact"
+
+          # 6. gỡ cài đặt: xoá chương trình, giữ dữ liệu
           $un = Join-Path $dir 'unins000.exe'
-          if (Test-Path $un) { Start-Process -FilePath $un -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait }
+          if (-not (Test-Path $un)) { throw "uninstaller missing" }
+          Start-Process -FilePath $un -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
           Start-Sleep -Seconds 3
-          if (Test-Path (Join-Path $dir 'ControlPhone.exe')) { throw "uninstall left ControlPhone.exe behind" }
-          Write-Host "installer, installed app and uninstaller OK"
+          if (Test-Path $exe) { throw "uninstall left ControlPhone.exe behind" }
+          if (-not (Test-Path $marker)) { throw "uninstall deleted the user data folder" }
+          Write-Host "uninstall removed the program and kept user data"
+
+          # 7. cài lại sau khi gỡ: không lỗi, dữ liệu vẫn còn
+          Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir" -Wait
+          if (-not (Test-Path $exe)) { throw "reinstall after uninstall failed" }
+          if (-not (Test-Path $marker)) { throw "reinstall lost the user data" }
+          $again = Start-Process -FilePath $exe -ArgumentList '--verify' -NoNewWindow -Wait -PassThru
+          if ($again.ExitCode -ne 0) { throw "the reinstalled copy failed --verify" }
+          Write-Host "reinstall after uninstall: clean, data kept, verified"
 
       - name: Package manifests (winget + Scoop)
         shell: pwsh
