@@ -3,6 +3,41 @@
 All notable changes to ControlPhone. This file lists only work that is actually implemented and testable in this
 repository — no planned features are listed as done.
 
+## 3.38.0 — one preset for fifty phones, one file for the whole fleet
+
+Fifty phones do not have fifty problems; they have three. Up to now every one of them had to be tuned by hand, and the only record
+of the farm lived inside the app. No AI work in this release — that area is frozen.
+
+### Shared picture presets
+```
+save   "weak 480p"  ← from one phone you already tuned
+apply  → to the 20 phones you selected          (streams reopen, ~1 s each)
+apply  → to a group after a re-cable
+```
+
+A preset stores the grid and enlarged-window levels plus the PC-keyboard mode. `null` is meaningful: a preset that leaves the HQ
+levels empty **clears** them on the target, which is how you hand a phone back to the shared level instead of pinning it forever.
+Names are trimmed, capped at 40 characters, refused when duplicated ignoring case, and the list is capped at 40 entries.
+
+### Fleet inventory as CSV
+`num,name,model,android,transport,address,status,battery_pct,groups,error` — one row per phone, opened by Excel as a proper
+table because the file carries a UTF-8 BOM (Vietnamese and Arabic survive). Free text is quoted only when needed, and a cell
+starting with `=`, `+`, `-` or `@` is prefixed with `'` so a phone named `=cmd|calc` cannot become a formula.
+
+### Verification — self-check 535 → 567
+
+| Check | Expectation |
+|---|---|
+| names | empty, blank, over-long, control characters and case-insensitive duplicates all refused |
+| capture | copies only what the phone actually set; unset stays unset |
+| apply | overwrites all levels, and **clears** what the preset leaves empty |
+| list | `Find` ignores case and spaces, a blank name never matches entry 0, `Remove` takes exactly one |
+| csv | comma and quote escaping, `\r\n` lines, semicolon-joined groups, Arabic with a line break stays one cell |
+| safety | `=`-leading cell is neutralised; BOM present; empty fleet still yields a header |
+| naming | `ControlPhone-devices-20261129-0405.csv` |
+
+All 32 checks ran green on a Linux .NET harness against the real source before CI.
+
 ## 3.37.0 — a flapping phone is not a frozen app
 
 The single most common "ControlPhone hangs" report is not a hang: it is one phone dropping and reconnecting in a loop, and every

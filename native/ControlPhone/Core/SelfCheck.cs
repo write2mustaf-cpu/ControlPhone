@@ -50,6 +50,7 @@ public static class SelfCheck
             DiagChecks();
             SafeModeChecks();
             FlapChecks();
+            FleetChecks();
             UiTreeChecks();
             InstallCheckChecks();
             AiTapChecks();
@@ -823,6 +824,75 @@ public static class SelfCheck
     }
 
     // ---------------- máy nhấp nháy (cáp/cổng/Wi-Fi) ----------------
+
+    /// <summary>Mẫu hình ảnh dùng chung + tệp CSV kê khai thiết bị.</summary>
+    static void FleetChecks()
+    {
+        // ---- mẫu: tên ----
+        Check(FleetPreset.ValidateName("Máy yếu", []) == "", "a fresh preset name is accepted");
+        Check(FleetPreset.ValidateName("", []) != "", "an empty preset name is refused");
+        Check(FleetPreset.ValidateName("   ", []) != "", "a whitespace-only name is refused");
+        Check(FleetPreset.ValidateName("máy YẾU", ["Máy yếu"]) != "", "duplicate names differ only by case are refused");
+        Check(FleetPreset.ValidateName("  Máy yếu  ", ["Máy yếu"]) != "", "surrounding spaces do not sneak a duplicate in");
+        Check(FleetPreset.ValidateName(new string('a', FleetPreset.MaxNameLength + 1), []) != "", "an over-long name is refused");
+        Check(FleetPreset.ValidateName("a\tb", []) != "", "a name with a control character is refused");
+        Check(FleetPreset.ValidateName("Máy khoẻ", ["Máy yếu"]) == "", "a different name is accepted");
+
+        // ---- mẫu: chụp và áp ----
+        var meta = new DeviceMeta { ThumbMaxSize = 480, ThumbFps = 15, ThumbBitRate = 800_000, PcKeyboard = true };
+        var preset = FleetPreset.Capture(meta, "  Máy yếu  ");
+        Check(preset.Name == "Máy yếu", "capture trims the name", preset.Name);
+        Check(preset.ThumbMaxSize == 480 && preset.ThumbFps == 15 && preset.ThumbBitRate == 800_000 && preset.PcKeyboard,
+            "capture copies the device's own levels");
+        Check(preset.HqMaxSize == null && preset.HqFps == null, "capture keeps unset levels unset");
+
+        var target = new DeviceMeta { ThumbMaxSize = 1080, ThumbFps = 30, HqMaxSize = 1440, PcKeyboard = false };
+        preset.ApplyTo(target);
+        Check(target.ThumbMaxSize == 480 && target.ThumbFps == 15 && target.ThumbBitRate == 800_000 && target.PcKeyboard,
+            "apply overwrites the grid levels");
+        Check(target.HqMaxSize == null, "apply clears levels the preset leaves empty (back to the shared level)");
+
+        var rich = new FleetPreset { Name = "Full", ThumbMaxSize = 720, ThumbFps = 20, ThumbBitRate = 1_500_000, HqMaxSize = 1080, HqFps = 30, HqBitRate = 4_000_000 };
+        var before = new DeviceMeta();
+        rich.ApplyTo(before);
+        Check(before.HqMaxSize == 1080 && before.HqFps == 30 && before.HqBitRate == 4_000_000, "a full preset applies the HQ levels too");
+
+        // ---- mẫu: danh sách ----
+        var list = new List<FleetPreset> { preset, rich };
+        Check(FleetPreset.Find(list, "máy yẾu")?.Name == "Máy yếu", "find ignores case and spaces");
+        Check(FleetPreset.Find(list, "không có") == null, "an absent preset is not invented");
+        Check(FleetPreset.Find(list, "  ") == null, "a blank name never matches the first preset");
+        Check(FleetPreset.Remove(list, "MÁY YẾU") && list.Count == 1 && list[0].Name == "Full", "remove takes exactly one entry");
+        Check(!FleetPreset.Remove(list, "Máy yếu"), "removing twice reports nothing was removed");
+        Check(new FleetPreset { ThumbMaxSize = 480, ThumbFps = 15 }.Describe().Contains("480p") &&
+              new FleetPreset().Describe().Contains("chung"), "describe says what the preset actually sets");
+
+        // ---- CSV ----
+        var rows = new[]
+        {
+            new FleetRow(1, "Máy A", "Pixel 7", "14", "usb", "1A2B3C", "online", 88, ["nhóm 1", "nhóm 2"], ""),
+            new FleetRow(2, "Pixel, \"b\"", "SM-G985F", "13", "wifi", "192.168.1.20:5555", "offline", null, [], "mất kết nối"),
+            new FleetRow(3, "=cmd|calc", "", "", "", "", "error", null, [], ""),
+            new FleetRow(4, "سطر\nجديد", "Pixel 6", "15", "usb", "", "online", 5, [], ""),
+        };
+        var csv = FleetExport.Csv(rows);
+        var lines = csv.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        Check(lines[0] == FleetExport.Header, "the header is the first line", lines[0]);
+        Check(lines.Length == 5, "one line per phone plus the header", lines.Length.ToString());
+        Check(csv.Contains("\"Pixel, \"\"b\"\"\""), "a comma and a quote are escaped the CSV way");
+        Check(csv.Contains("'=cmd|calc"), "a cell starting with = cannot run as a formula in Excel");
+        Check(csv.Contains("192.168.1.20:5555") && !csv.Contains("\"192.168."), "a plain address is not quoted");
+        Check(csv.Contains("nhóm 1;nhóm 2"), "groups are joined with a semicolon");
+        Check(csv.Contains("\"سطر\nجديد\""), "an Arabic value with a line break stays one quoted cell");
+        Check(FleetExport.Row(rows[1]).Split(',').Length >= 10, "a row keeps its ten fields at least");
+        Check(FleetExport.Csv([]).Trim() == FleetExport.Header, "an empty fleet still produces a header");
+        var bytes = FleetExport.Bytes(rows);
+        Check(bytes.Length > 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF, "the file carries a UTF-8 BOM for Excel");
+        Check(FleetExport.FileName(new DateTime(2026, 11, 29, 4, 5, 0)) == "ControlPhone-devices-20261129-0405.csv",
+            "the file name is dated to the minute", FleetExport.FileName(new DateTime(2026, 11, 29, 4, 5, 0)));
+        Check(FleetExport.Cell(null) == "" && FleetExport.Cell("") == "", "an empty cell is empty, not quotes");
+    }
+
     static void FlapChecks()
     {
         const long now = 10_000_000;
