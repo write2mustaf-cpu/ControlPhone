@@ -46,7 +46,7 @@ damaged, because that is what a killed download and an over-eager antivirus actu
 If any of those breaks, the release does not build.
 
 ### Verification
-- Self-check 486 → **492**: empty folder fails every required file and says NOT USABLE · complete folder passes and says PASS ·
+- Self-check 486 → **494**: empty folder fails every required file and says NOT USABLE · complete folder passes and says PASS ·
   an empty file is reported as damaged · `--repair` creates what is missing and a second run has nothing to do.
 - The installer compiles in CI (Inno `[Code]` is compiled, so a typo fails the build, not a user's first install).
 
