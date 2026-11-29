@@ -39,6 +39,9 @@ public sealed class AiProvider
 
 public sealed record AiToolCall(string Id, string Name, string ArgumentsJson);
 
+/// <summary>Ảnh gửi kèm lượt người dùng. <see cref="Base64"/> không có tiền tố <c>data:</c>.</summary>
+public sealed record AiImage(string MediaType, string Base64, int Width, int Height);
+
 public sealed class AiMessage
 {
     public string Role { get; set; } = "user"; // system | user | assistant | tool
@@ -53,6 +56,12 @@ public sealed class AiMessage
     public string? ToolResult { get; set; }
     public bool? ToolOk { get; set; }
     public string? ToolSummary { get; set; }
+    /// <summary>
+    /// Ảnh kèm theo lượt này (chỉ lượt người dùng mới mang ảnh — mọi giao thức đều chấp nhận điều đó).
+    /// Không lưu vào tệp hội thoại: mỗi ảnh là hàng trăm KB base64, và lịch sử chat phải nhẹ.
+    /// </summary>
+    [JsonIgnore]
+    public List<AiImage>? Images { get; set; }
 
     [JsonIgnore] public bool IsTool => Role == "tool";
 }

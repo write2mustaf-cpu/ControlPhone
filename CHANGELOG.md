@@ -3,6 +3,44 @@
 All notable changes to ControlPhone. This file lists only work that is actually implemented and testable in this
 repository — no planned features are listed as done.
 
+## 3.33.0 — the assistant can see the screen
+
+Until now the assistant could tap, type and read text, but it was working blind: it could not see the phone. Every "the button is
+in the corner, tap it" had to be translated into coordinates by the user.
+
+### `look` — a real screenshot, in the model's eyes
+
+```
+look(devices=["3"], question="is the login screen open?")
+  → screencap -p over ADB → PNG
+  → downscale to 1024 wide (never up), JPEG q70
+  → ~120 KB base64 instead of ~2 MB of PNG
+  → sent as an image the model actually sees
+```
+
+Each protocol gets it in its own dialect, and only when an image is present:
+
+| Provider | Shape |
+|---|---|
+| OpenAI / compatible | `content: [{type:text}, {type:image_url, image_url:{url:"data:image/jpeg;base64,…"}}]` |
+| Anthropic | `{type:image, source:{type:base64, media_type, data}}` |
+| Gemini | `{inline_data:{mime_type, data}}` |
+
+The tricky part is where the image travels. OpenAI's `tool` turns are text-only, so the screenshot cannot be attached to the tool
+result; `AiAgent` appends it as the **next user turn** with the caption and the question — the one shape all three protocols
+accept. Chats on disk never carry the images (`[JsonIgnore]`), because a saved conversation must not grow by megabytes.
+
+`look` is marked sensitive: sending a screen to a provider is a privacy decision, so it goes through the approval prompt with the
+phone list in it. One to three phones per call (`MaxImagesPerTurn`) keeps the bill sane.
+
+If the chosen model is text-only (deepseek-chat, gpt-3.5), the images are dropped and the model is told so in the same turn, instead
+of the provider rejecting the whole request: `AiVision.Supports(kind, model)` decides from the model name.
+
+### Verification
+- Self-check 455 → **474**: `Fit` scaling (1080×2400 → 1024×2276, no upscale, zero refused), the capability table, a real
+  PNG → JPEG encode through WPF, and the body shape for all three protocols plus the unchanged text-only shape.
+- System prompt rule 12 tells the assistant it can see, and to ask for 1–3 phones.
+
 ## 3.32.0 — retry only what is worth retrying, and look sharp on any screen
 
 ### Retries that respect the provider

@@ -75,7 +75,7 @@ npm run i18n:check                  # key coverage per language
 - New AI features must go through `AiToolHost` (schema + `Sensitive` flag) so the assistant stays auditable.
 - Tool output sent back to the model is truncated (`AiAgent.TruncateForModel`) and declared untrusted in the system
   prompt (rule 11) — keep both when touching the agent loop.
-- `--selfcheck` is the regression suite (455 checks as of 3.32.0): every new pure helper gets a `Check(...)` line, and
+- `--selfcheck` is the regression suite (474 checks as of 3.33.0): every new pure helper gets a `Check(...)` line, and
   CI runs it twice (build output + installed copy from the installer).
 
 ## "The app exits by itself" — read this first
@@ -93,6 +93,17 @@ npm run i18n:check                  # key coverage per language
    through the `ControlPhone.Native.ShowWindow` named event, and says so if nobody answers); an exception thrown while building
    `MainWindow` (dialog + `Shutdown(1)` instead of a headless process); an exception on a background thread
    (`AppDomain.UnhandledException` shows a dialog when `IsTerminating`).
+
+## The assistant can see the phones
+`Ai/AiVision` captures a real screenshot over ADB (`screencap -p`), checks the PNG magic, downscales to `MaxWidth` (1024, never
+upscaling) and re-encodes as JPEG q70 through WPF's encoders, returning `AiImage(mediaType, base64, w, h)`. `Supports(kind, model)`
+guesses vision support from the model name — a wrong "no" gives a clear error instead of a 400 from the provider.
+The `look` tool (sensitive, so it needs approval: screen contents are private) targets 1–3 phones and returns
+`AiToolResult.Images`. Images cannot ride inside an OpenAI `tool` turn, so `AiAgent` appends them as the **next user turn** — valid
+in all three protocols — and drops them with an explicit note when the model has no vision.
+`AiClient` body builders emit `image_url` data URLs (OpenAI), `image` base64 blocks (Anthropic) and `inline_data` (Gemini) only
+when a message carries images; text-only turns keep the old plain-string shape. `AiMessage.Images` is `[JsonIgnore]`, so chats on
+disk never grow by megabytes of base64.
 
 ## Retries, DPI and long paths
 `Ai/AiRetry` decides what is worth sending again (`Transient`: 408/425/429/500/502/503/504/529 — not 401/403/404, which only

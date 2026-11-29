@@ -269,6 +269,10 @@ public partial class MainWindow : IAiHost
         return sb2.ToString().TrimEnd();
     }
 
+    /// <summary>Địa chỉ ADB của một máy: trợ lý dùng đúng đường kết nối mà giao diện đang dùng, không tự đoán.</summary>
+    public string? AdbAddress(string id) =>
+        OnUi(() => manager.Devices.FirstOrDefault(d => d.Id == id && !d.Pending)?.ActiveAddr);
+
     void IAiHost.OpenViewer(string id) => OnUiDo(() => OpenViewer(id));
 
     public void OpenSupport() => OnUiDo(DlgSupport);
