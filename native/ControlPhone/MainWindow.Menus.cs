@@ -82,6 +82,8 @@ public partial class MainWindow
         new("Thêm vào nhóm…", "tag", () => DlgGroup(SelIds(), false)),
         new("Bỏ khỏi nhóm…", "tag", () => DlgGroup(SelIds(), true)),
         new("Đánh số lại theo thứ tự đang hiển thị", "hash", RenumberAll),
+        new("Mẫu hình ảnh dùng chung…", "layers", DlgPresets),
+        new("Xuất danh sách máy (CSV)…", "download", ExportFleet),
         null,
         new("Gửi clipboard máy tính tới máy chọn", "clipboard", SendClipboard),
         new("Kéo thanh thông báo", "bell", () => PhoneControl.Act(SelOnline(), "notif")),

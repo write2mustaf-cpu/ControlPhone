@@ -100,6 +100,8 @@ public sealed class StoreState
     public List<string> WifiHistory { get; set; } = [];
     public int NextNum { get; set; } = 1;
     public List<string>? Solo { get; set; }
+    /// <summary>Mẫu hình ảnh dùng chung cho nhiều máy (xem <see cref="FleetPreset"/>).</summary>
+    public List<FleetPreset> Presets { get; set; } = [];
     public List<string> DupSerials { get; set; } = [];
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 }
