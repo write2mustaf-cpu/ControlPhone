@@ -356,3 +356,14 @@ financial data.
 [MIT](LICENSE) © Thảo Gia. Third-party components (scrcpy, adb, ws, Node.js) are listed in [NOTICE.md](NOTICE.md).
 ControlPhone is an independent project, not affiliated with Genymobile or Google.
 Use it responsibly and in accordance with the terms of the apps and services you use.
+
+---
+
+## حقوق الملكية / Copyright
+
+© 2026 **مصطفى أبو محمد** — جميع الحقوق محفوظة. / All rights reserved.
+
+المطور والمالك الأصلي: **مصطفى أبو محمد**. يُمنع انتحال هوية المطور الأصلي أو إزالة إشعارات
+حقوق الملكية أو الادعاء بأن هذا المشروع من تطوير شخص آخر.
+الاستخدام يخضع لشروط ملف الترخيص في هذا المستودع. التفاصيل الكاملة في
+[COPYRIGHT.md](COPYRIGHT.md).
